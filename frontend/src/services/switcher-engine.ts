@@ -44,6 +44,15 @@ export interface SwitcherSourceInfo {
   active: boolean;
   mediaUrl?: string;
   paused?: boolean;
+  isPhoneCamera?: boolean;
+}
+
+export interface PhoneCameraInfo {
+  cameraId: string;
+  name: string;
+  connected: boolean;
+  streaming: boolean;
+  sourceId: string;
 }
 
 export interface SwitcherScene {
@@ -101,6 +110,15 @@ interface PeerEntry {
   pc: RTCPeerConnection;
   pendingIce: RTCIceCandidateInit[];
   remoteDescSet: boolean;
+}
+
+interface CameraPeerEntry {
+  pc: RTCPeerConnection;
+  pendingIce: RTCIceCandidateInit[];
+  remoteDescSet: boolean;
+  stream: MediaStream;
+  sourceId: string;
+  name: string;
 }
 
 const RTC_CONFIG: RTCConfiguration = {
@@ -162,10 +180,17 @@ class SwitcherEngine {
   private ws: WebSocket | null = null;
   private pingInterval: number | null = null;
   private reconnectTimeout: number | null = null;
+  private controlWsDesired = false;
+  private controlWsConnectPromise: Promise<boolean> | null = null;
   private peers = new Map<string, PeerEntry>();
   private knownReceivers = new Set<string>();
   private broadcastStream: MediaStream | null = null;
   private sessionToken: string | null = null;
+
+  // Phone Camera WebRTC Receivers
+  private phoneCameras = new Map<string, PhoneCameraInfo>();
+  private cameraPeers = new Map<string, CameraPeerEntry>();
+  private camOfferTimers = new Map<string, number>();
 
   public isLive = false;
   public broadcasterConnected = false;
@@ -176,6 +201,7 @@ class SwitcherEngine {
   private sourcesListeners = new Set<(sources: SwitcherSourceInfo[]) => void>();
   private audioListeners = new Set<(channels: AudioChannelInfo[], masterVu: number) => void>();
   private statusListeners = new Set<(status: BroadcastStatusEvent) => void>();
+  private phoneCamerasListeners = new Set<(cameras: PhoneCameraInfo[]) => void>();
 
   constructor() {
     const preset = RESOLUTIONS[this.resolution];
@@ -211,6 +237,22 @@ class SwitcherEngine {
   public onBroadcastStatus(fn: (status: BroadcastStatusEvent) => void): () => void {
     this.statusListeners.add(fn);
     return () => this.statusListeners.delete(fn);
+  }
+
+  public onPhoneCamerasChange(fn: (cameras: PhoneCameraInfo[]) => void): () => void {
+    this.phoneCamerasListeners.add(fn);
+    return () => this.phoneCamerasListeners.delete(fn);
+  }
+
+  public getPhoneCameras(): PhoneCameraInfo[] {
+    return Array.from(this.phoneCameras.values()).map((c) => ({ ...c }));
+  }
+
+  private emitPhoneCameras(): void {
+    const list = this.getPhoneCameras();
+    this.phoneCamerasListeners.forEach((fn) => {
+      try { fn(list); } catch (e) { console.error(e); }
+    });
   }
 
   private emitSources(): void {
@@ -828,6 +870,10 @@ class SwitcherEngine {
     }
 
     this.sources.delete(sourceId);
+    if (sourceId.startsWith('phone_')) {
+      const cameraId = sourceId.slice('phone_'.length);
+      this.closeCameraPeer(cameraId, false);
+    }
     this.emitSources();
   }
 
@@ -1252,6 +1298,33 @@ class SwitcherEngine {
     return new MediaStream(tracks);
   }
 
+  public async ensurePhoneCamReady(): Promise<boolean> {
+    this.controlWsDesired = true;
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      return true;
+    }
+    if (this.controlWsConnectPromise) {
+      return this.controlWsConnectPromise;
+    }
+    this.controlWsConnectPromise = (async () => {
+      try {
+        if (!this.sessionToken) {
+          await this.fetchSessionToken();
+        }
+        return await this.connectBroadcasterWs();
+      } finally {
+        this.controlWsConnectPromise = null;
+      }
+    })();
+    return this.controlWsConnectPromise;
+  }
+
+  public requestCameraOffer(cameraId: string): void {
+    if (!cameraId) return;
+    this.clearCamOfferTimer(cameraId);
+    this.sendWs({ type: 'cam_request_offer', targetId: cameraId });
+  }
+
   public async goLive(activeSceneName?: string): Promise<boolean> {
     if (this.isLive) return true;
 
@@ -1312,7 +1385,7 @@ class SwitcherEngine {
 
   public async stopLive(): Promise<void> {
     this.sendWs({ type: 'broadcast_stopped' });
-    this.cleanupBroadcast(true);
+    this.cleanupBroadcast(!this.controlWsDesired);
     try {
       await fetch('/api/switcher/stop', { method: 'POST' });
     } catch {
@@ -1433,6 +1506,18 @@ class SwitcherEngine {
         } else {
           this.emitStatus(null);
         }
+
+        if (this.controlWsDesired) {
+          if (this.reconnectTimeout) {
+            clearTimeout(this.reconnectTimeout);
+          }
+          this.reconnectTimeout = window.setTimeout(() => {
+            this.reconnectTimeout = null;
+            if (this.controlWsDesired && (!this.ws || this.ws.readyState !== WebSocket.OPEN)) {
+              this.ensurePhoneCamReady().catch(() => {});
+            }
+          }, 3000);
+        }
       };
     });
   }
@@ -1448,6 +1533,9 @@ class SwitcherEngine {
         if (typeof data.receiverCount === 'number') {
           this.receiverCount = data.receiverCount;
         }
+        if (Array.isArray(data.cameras)) {
+          this.reconcileConnectedCameras(data.cameras as Array<{ cameraId: string; name?: string }>);
+        }
         this.emitStatus(null);
         if (this.isLive) {
           this.knownReceivers.forEach((clientId) => {
@@ -1455,6 +1543,42 @@ class SwitcherEngine {
               this.createOfferForReceiver(clientId);
             }
           });
+        }
+        break;
+      }
+
+      case 'camera_joined': {
+        const cameraId = data.cameraId as string;
+        const name = (data.name as string) || 'Phone Camera';
+        if (cameraId) {
+          this.handleCameraJoined(cameraId, name);
+        }
+        break;
+      }
+
+      case 'camera_left': {
+        const cameraId = data.cameraId as string;
+        if (cameraId) {
+          this.handleCameraLeft(cameraId);
+        }
+        break;
+      }
+
+      case 'cam_offer': {
+        const fromId = data.fromId as string;
+        const name = data.name as string | undefined;
+        const sdp = data.sdp as RTCSessionDescriptionInit;
+        if (fromId && sdp) {
+          this.handleCamOffer(fromId, name, sdp);
+        }
+        break;
+      }
+
+      case 'cam_ice': {
+        const fromId = data.fromId as string;
+        const candidate = data.candidate as RTCIceCandidateInit;
+        if (fromId && candidate) {
+          this.handleCamIce(fromId, candidate);
         }
         break;
       }
@@ -1616,6 +1740,281 @@ class SwitcherEngine {
     this.peers.delete(clientId);
   }
 
+  // ==================== Phone Camera WebRTC Receiver ====================
+
+  private clearCamOfferTimer(cameraId: string): void {
+    const timer = this.camOfferTimers.get(cameraId);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      this.camOfferTimers.delete(cameraId);
+    }
+  }
+
+  private scheduleCamOfferRequest(cameraId: string): void {
+    this.clearCamOfferTimer(cameraId);
+    // Give the phone a brief window to initiate its own offer on broadcaster_ready / connected
+    // before requesting an offer explicitly to avoid duplicate-offer races.
+    const timer = window.setTimeout(() => {
+      this.camOfferTimers.delete(cameraId);
+      const cam = this.phoneCameras.get(cameraId);
+      if (cam && !this.cameraPeers.has(cameraId)) {
+        this.sendWs({ type: 'cam_request_offer', targetId: cameraId });
+      }
+    }, 1200);
+    this.camOfferTimers.set(cameraId, timer);
+  }
+
+  private reconcileConnectedCameras(cameras: Array<{ cameraId: string; name?: string }>): void {
+    const activeIds = new Set<string>();
+    for (const item of cameras) {
+      if (!item || typeof item.cameraId !== 'string') continue;
+      activeIds.add(item.cameraId);
+      const existing = this.phoneCameras.get(item.cameraId);
+      const name = item.name || existing?.name || 'Phone Camera';
+      const sourceId = `phone_${item.cameraId}`;
+      this.phoneCameras.set(item.cameraId, {
+        cameraId: item.cameraId,
+        name,
+        connected: true,
+        streaming: existing?.streaming ?? this.sources.has(sourceId),
+        sourceId,
+      });
+      if (!this.cameraPeers.has(item.cameraId)) {
+        this.scheduleCamOfferRequest(item.cameraId);
+      }
+    }
+
+    // Prune cameras that are no longer connected on the server
+    for (const existingId of Array.from(this.phoneCameras.keys())) {
+      if (!activeIds.has(existingId)) {
+        this.handleCameraLeft(existingId);
+      }
+    }
+
+    this.emitPhoneCameras();
+  }
+
+  private handleCameraJoined(cameraId: string, name: string): void {
+    const sourceId = `phone_${cameraId}`;
+    const existing = this.phoneCameras.get(cameraId);
+    this.phoneCameras.set(cameraId, {
+      cameraId,
+      name: name || existing?.name || 'Phone Camera',
+      connected: true,
+      streaming: existing?.streaming ?? false,
+      sourceId,
+    });
+    this.emitPhoneCameras();
+    if (!this.cameraPeers.has(cameraId)) {
+      this.scheduleCamOfferRequest(cameraId);
+    }
+  }
+
+  private handleCameraLeft(cameraId: string): void {
+    this.clearCamOfferTimer(cameraId);
+    this.closeCameraPeer(cameraId, true);
+    this.phoneCameras.delete(cameraId);
+    this.emitPhoneCameras();
+  }
+
+  private async handleCamOffer(
+    cameraId: string,
+    name: string | undefined,
+    sdp: RTCSessionDescriptionInit
+  ): Promise<void> {
+    this.clearCamOfferTimer(cameraId);
+
+    const existingCam = this.phoneCameras.get(cameraId);
+    const camName = name || existingCam?.name || 'Phone Camera';
+    const sourceId = `phone_${cameraId}`;
+
+    this.phoneCameras.set(cameraId, {
+      cameraId,
+      name: camName,
+      connected: true,
+      streaming: existingCam?.streaming ?? false,
+      sourceId,
+    });
+    this.emitPhoneCameras();
+
+    // Close any stale peer for this camera before renegotiating
+    this.closeCameraPeer(cameraId, false);
+
+    const pc = new RTCPeerConnection(RTC_CONFIG);
+    const remoteStream = new MediaStream();
+    const entry: CameraPeerEntry = {
+      pc,
+      pendingIce: [],
+      remoteDescSet: false,
+      stream: remoteStream,
+      sourceId,
+      name: camName,
+    };
+    this.cameraPeers.set(cameraId, entry);
+
+    pc.onicecandidate = (event) => {
+      if (event.candidate) {
+        this.sendWs({
+          type: 'cam_ice',
+          targetId: cameraId,
+          candidate: event.candidate.toJSON(),
+        });
+      }
+    };
+
+    pc.ontrack = (event) => {
+      if (this.cameraPeers.get(cameraId)?.pc !== pc) return;
+      const track = event.track;
+      if (!remoteStream.getTracks().includes(track)) {
+        remoteStream.addTrack(track);
+      }
+      track.addEventListener('ended', () => {
+        if (this.cameraPeers.get(cameraId)?.pc !== pc) return;
+        const liveTracks = remoteStream.getTracks().filter((t) => t.readyState === 'live');
+        if (liveTracks.length === 0) {
+          this.closeCameraPeer(cameraId, true);
+        }
+      });
+      this.syncPhoneCameraSource(cameraId, entry);
+    };
+
+    pc.onconnectionstatechange = () => {
+      if (this.cameraPeers.get(cameraId)?.pc !== pc) return;
+      if (pc.connectionState === 'connected') {
+        const cam = this.phoneCameras.get(cameraId);
+        if (cam && !cam.streaming && this.sources.has(sourceId)) {
+          cam.streaming = true;
+          this.emitPhoneCameras();
+        }
+      } else if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
+        this.closeCameraPeer(cameraId, true);
+      }
+    };
+
+    try {
+      await pc.setRemoteDescription(new RTCSessionDescription(sdp));
+      entry.remoteDescSet = true;
+      for (const candidate of entry.pendingIce) {
+        await pc.addIceCandidate(new RTCIceCandidate(candidate)).catch(() => {});
+      }
+      entry.pendingIce = [];
+
+      const answer = await pc.createAnswer();
+      await pc.setLocalDescription(answer);
+
+      this.sendWs({
+        type: 'cam_answer',
+        targetId: cameraId,
+        sdp: pc.localDescription,
+      });
+    } catch (err) {
+      console.error(`Failed to handle cam_offer from ${cameraId}:`, err);
+      this.closeCameraPeer(cameraId, true);
+    }
+  }
+
+  private async handleCamIce(cameraId: string, candidate: RTCIceCandidateInit): Promise<void> {
+    const entry = this.cameraPeers.get(cameraId);
+    if (!entry) return;
+    if (!entry.remoteDescSet) {
+      entry.pendingIce.push(candidate);
+      return;
+    }
+    try {
+      await entry.pc.addIceCandidate(new RTCIceCandidate(candidate));
+    } catch {
+      // ignore stale ICE candidates
+    }
+  }
+
+  private syncPhoneCameraSource(cameraId: string, entry: CameraPeerEntry): void {
+    const hasVideo = entry.stream.getVideoTracks().length > 0;
+    const hasAudio = entry.stream.getAudioTracks().length > 0;
+    if (!hasVideo && !hasAudio) return;
+
+    const existing = this.sources.get(entry.sourceId);
+    if (!existing) {
+      const videoEl = document.createElement('video');
+      videoEl.srcObject = entry.stream;
+      videoEl.muted = true; // Audio routed through Web Audio mixer to avoid echo
+      videoEl.playsInline = true;
+      videoEl.autoplay = true;
+      videoEl.play().catch(() => {});
+
+      const label = entry.name || 'Phone Camera';
+      const info: SwitcherSourceInfo = {
+        id: entry.sourceId,
+        name: label.length > 36 ? `${label.slice(0, 33)}...` : label,
+        kind: 'camera',
+        hasVideo,
+        hasAudio,
+        active: true,
+        isPhoneCamera: true,
+      };
+
+      this.sources.set(entry.sourceId, { info, stream: entry.stream, videoEl });
+
+      if (hasAudio) {
+        this.attachAudioStream(entry.sourceId, info.name, 'camera', entry.stream);
+      }
+    } else {
+      existing.stream = entry.stream;
+      existing.info.hasVideo = hasVideo;
+      if (existing.videoEl) {
+        if (existing.videoEl.srcObject !== entry.stream) {
+          existing.videoEl.srcObject = entry.stream;
+        }
+        existing.videoEl.play().catch(() => {});
+      }
+      if (hasAudio && !existing.info.hasAudio) {
+        existing.info.hasAudio = true;
+        this.attachAudioStream(entry.sourceId, existing.info.name, 'camera', entry.stream);
+      }
+    }
+
+    const cam = this.phoneCameras.get(cameraId);
+    if (cam) {
+      cam.streaming = true;
+    }
+
+    this.emitSources();
+    this.emitPhoneCameras();
+  }
+
+  private closeCameraPeer(cameraId: string, removeSwitcherSource: boolean): void {
+    const entry = this.cameraPeers.get(cameraId);
+    if (entry) {
+      entry.pc.onicecandidate = null;
+      entry.pc.ontrack = null;
+      entry.pc.onconnectionstatechange = null;
+      try { entry.pc.close(); } catch {}
+      this.cameraPeers.delete(cameraId);
+    }
+
+    const sourceId = `phone_${cameraId}`;
+    if (removeSwitcherSource && this.sources.has(sourceId)) {
+      this.removeSource(sourceId);
+    }
+
+    const cam = this.phoneCameras.get(cameraId);
+    if (cam && cam.streaming) {
+      cam.streaming = false;
+      this.emitPhoneCameras();
+    }
+  }
+
+  private closeAllCameraPeers(): void {
+    for (const timer of this.camOfferTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.camOfferTimers.clear();
+    for (const cameraId of Array.from(this.cameraPeers.keys())) {
+      this.closeCameraPeer(cameraId, true);
+    }
+    this.phoneCameras.clear();
+    this.emitPhoneCameras();
+  }
+
   private sendWs(payload: Record<string, unknown>): void {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify(payload));
@@ -1656,6 +2055,8 @@ class SwitcherEngine {
   }
 
   public dispose(): void {
+    this.controlWsDesired = false;
+    this.closeAllCameraPeers();
     this.cleanupBroadcast(true);
     this.stopCompositor();
     Array.from(this.sources.keys()).forEach((id) => this.removeSource(id));

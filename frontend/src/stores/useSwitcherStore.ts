@@ -4,6 +4,7 @@ import {
   type AudioChannelInfo,
   type LayoutMode,
   type LowerThirdConfig,
+  type PhoneCameraInfo,
   type PipCorner,
   type ResolutionKey,
   type SwitcherScene,
@@ -73,6 +74,7 @@ interface SwitcherState {
 
   // Sources & Audio Mixer
   sources: SwitcherSourceInfo[];
+  phoneCameras: PhoneCameraInfo[];
   audioChannels: AudioChannelInfo[];
   masterVolume: number;
   masterMuted: boolean;
@@ -122,6 +124,8 @@ interface SwitcherState {
   toggleDucking: () => void;
 
   // Broadcast Actions
+  ensurePhoneCamReady: () => Promise<boolean>;
+  requestPhoneCameraOffer: (cameraId: string) => void;
   goLive: () => Promise<boolean>;
   stopLive: () => Promise<void>;
   refreshStatus: () => Promise<void>;
@@ -151,6 +155,7 @@ export const useSwitcherStore = create<SwitcherState>((set, get) => ({
   },
 
   sources: [],
+  phoneCameras: [],
   audioChannels: [],
   masterVolume: 1.0,
   masterMuted: false,
@@ -417,6 +422,14 @@ export const useSwitcherStore = create<SwitcherState>((set, get) => ({
     set({ duckingActive: next });
   },
 
+  ensurePhoneCamReady: async () => {
+    return switcherEngine.ensurePhoneCamReady();
+  },
+
+  requestPhoneCameraOffer: (cameraId) => {
+    switcherEngine.requestCameraOffer(cameraId);
+  },
+
   goLive: async () => {
     const { scenes, programSceneId } = get();
     const prog = scenes.find((s) => s.id === programSceneId);
@@ -451,10 +464,13 @@ export const useSwitcherStore = create<SwitcherState>((set, get) => ({
 
 // Subscribe to engine events
 switcherEngine.onSourcesChange((sources) => {
-  const { scenes, programSceneId, previewSceneId } = useSwitcherStore.getState();
+  const { scenes, sources: prevSources, programSceneId, previewSceneId } = useSwitcherStore.getState();
+  const prevIds = new Set(prevSources.map((s) => s.id));
   const validIds = new Set(sources.map((s) => s.id));
+  const newPhoneCams = sources.filter((s) => s.isPhoneCamera && s.hasVideo && !prevIds.has(s.id));
+
   let scenesChanged = false;
-  const cleanedScenes = scenes.map((sc) => {
+  let nextScenes = scenes.map((sc) => {
     const nextPrimary = sc.primarySourceId && !validIds.has(sc.primarySourceId) ? null : sc.primarySourceId;
     const nextSecondary = sc.secondarySourceId && !validIds.has(sc.secondarySourceId) ? null : sc.secondarySourceId;
     if (nextPrimary !== sc.primarySourceId || nextSecondary !== sc.secondarySourceId) {
@@ -464,12 +480,42 @@ switcherEngine.onSourcesChange((sources) => {
     return sc;
   });
 
+  // Auto-assign newly arriving phone camera to empty camera / PiP slots
+  if (newPhoneCams.length > 0) {
+    const firstCam = newPhoneCams[0];
+    nextScenes = nextScenes.map((sc) => {
+      if (sc.id === 'scene_camera' && !sc.primarySourceId) {
+        scenesChanged = true;
+        return { ...sc, primarySourceId: firstCam.id };
+      }
+      if (sc.id === 'scene_pres_cam' && !sc.secondarySourceId) {
+        scenesChanged = true;
+        return { ...sc, secondarySourceId: firstCam.id };
+      }
+      if (sc.id === previewSceneId) {
+        if (!sc.primarySourceId) {
+          scenesChanged = true;
+          return { ...sc, primarySourceId: firstCam.id };
+        }
+        if (!sc.secondarySourceId && sc.layout !== 'fullscreen') {
+          scenesChanged = true;
+          return { ...sc, secondarySourceId: firstCam.id };
+        }
+      }
+      return sc;
+    });
+  }
+
   if (scenesChanged) {
-    useSwitcherStore.setState({ sources, scenes: cleanedScenes });
-    syncEngineScenes(cleanedScenes, programSceneId, previewSceneId);
+    useSwitcherStore.setState({ sources, scenes: nextScenes });
+    syncEngineScenes(nextScenes, programSceneId, previewSceneId);
   } else {
     useSwitcherStore.setState({ sources });
   }
+});
+
+switcherEngine.onPhoneCamerasChange((phoneCameras) => {
+  useSwitcherStore.setState({ phoneCameras });
 });
 
 switcherEngine.onAudioUpdate((audioChannels, masterVu) => {
@@ -486,4 +532,4 @@ switcherEngine.onBroadcastStatus((status) => {
   }));
 });
 
-export type { LayoutMode, PipCorner, TransitionType, ResolutionKey, LowerThirdConfig };
+export type { LayoutMode, PipCorner, TransitionType, ResolutionKey, LowerThirdConfig, PhoneCameraInfo };
