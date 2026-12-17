@@ -357,6 +357,34 @@ describe("Folder Management API", () => {
       }));
     }
   });
+
+  it("serves uploaded .svg with nosniff and sandbox CSP headers", async () => {
+    const { app: mainApp } = await import("../src/index");
+    const filename = `test-vector-${Date.now()}.svg`;
+    const svgContent = '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"></svg>';
+    const formData = new FormData();
+    formData.append("file", new File([svgContent], filename, { type: "image/svg+xml" }));
+
+    try {
+      const uploadRes = await mainApp.handle(new Request("http://localhost/api/files/upload", {
+        method: "POST",
+        headers: { Cookie: sessionCookie },
+        body: formData,
+      }));
+      expect(uploadRes.status).toBe(200);
+
+      const getRes = await mainApp.handle(new Request(`http://localhost/uploads/${encodeURIComponent(filename)}`));
+      expect(getRes.status).toBe(200);
+      expect(getRes.headers.get("content-type")).toContain("image/svg+xml");
+      expect(getRes.headers.get("x-content-type-options")).toBe("nosniff");
+      expect(getRes.headers.get("content-security-policy")).toContain("sandbox");
+    } finally {
+      await mainApp.handle(new Request(`http://localhost/api/files/${encodeURIComponent(filename)}`, {
+        method: "DELETE",
+        headers: { Cookie: sessionCookie },
+      }));
+    }
+  });
 });
 
 describe("Stream Endpoints (/stream, /stream/audio, /stream/video)", () => {

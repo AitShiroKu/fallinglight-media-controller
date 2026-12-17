@@ -159,9 +159,13 @@ const app = new Elysia()
         ".svg": "image/svg+xml",
       };
       const ext = decoded.slice(decoded.lastIndexOf(".")).toLowerCase();
-      const contentType = file.type || mimeTypes[ext] || "application/octet-stream";
+      const contentType = mimeTypes[ext] || file.type || "application/octet-stream";
 
       set.headers["content-type"] = contentType;
+      set.headers["x-content-type-options"] = "nosniff";
+      if (ext === ".svg") {
+        set.headers["content-security-policy"] = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
+      }
       set.headers["access-control-allow-origin"] = "*";
       set.headers["accept-ranges"] = "bytes";
       return file;
