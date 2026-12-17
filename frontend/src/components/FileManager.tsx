@@ -58,6 +58,54 @@ function getInitialViewMode(): ViewMode {
   return 'grid';
 }
 
+function VideoThumbnail({
+  filePath,
+  alt,
+  label,
+  compact = false,
+}: {
+  filePath: string;
+  alt: string;
+  label?: string;
+  compact?: boolean;
+}) {
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [filePath]);
+
+  if (failed) {
+    if (compact) {
+      return <VideoIcon className="w-4 h-4" />;
+    }
+    return (
+      <div className="w-full h-full bg-gradient-to-br from-indigo-950/90 via-dark-900 to-violet-950/80 flex flex-col items-center justify-center gap-1.5">
+        <div className="w-11 h-11 rounded-2xl bg-indigo-500/20 border border-indigo-400/30 flex items-center justify-center text-indigo-300 group-hover/card:scale-110 transition-transform">
+          <VideoIcon className="w-5 h-5" />
+        </div>
+        <span className="text-[10px] font-mono uppercase tracking-wider text-indigo-300/80">
+          {label}
+        </span>
+      </div>
+    );
+  }
+
+  return (
+    <img
+      src={`/api/files/thumbnail?path=${encodeURIComponent(filePath)}`}
+      alt={alt}
+      loading="lazy"
+      onError={() => setFailed(true)}
+      className={
+        compact
+          ? 'w-full h-full object-cover'
+          : 'w-full h-full object-cover transition-transform duration-300 group-hover/card:scale-105'
+      }
+    />
+  );
+}
+
 interface FileManagerProps {
   onNavigateToPlayer?: () => void;
 }
@@ -874,14 +922,11 @@ export default function FileManager({ onNavigateToPlayer: _onNavigateToPlayer }:
                             className="w-full h-full object-cover transition-transform duration-300 group-hover/card:scale-105"
                           />
                         ) : category === 'video' ? (
-                          <div className="w-full h-full bg-gradient-to-br from-indigo-950/90 via-dark-900 to-violet-950/80 flex flex-col items-center justify-center gap-1.5">
-                            <div className="w-11 h-11 rounded-2xl bg-indigo-500/20 border border-indigo-400/30 flex items-center justify-center text-indigo-300 group-hover/card:scale-110 transition-transform">
-                              <VideoIcon className="w-5 h-5" />
-                            </div>
-                            <span className="text-[10px] font-mono uppercase tracking-wider text-indigo-300/80">
-                              {l('Video', 'วิดีโอ')}
-                            </span>
-                          </div>
+                          <VideoThumbnail
+                            filePath={file.path}
+                            alt={file.name}
+                            label={l('Video', 'วิดีโอ')}
+                          />
                         ) : (
                           <div className="w-full h-full bg-gradient-to-br from-accent/20 via-dark-900 to-cyan-950/60 flex flex-col items-center justify-center gap-1.5">
                             <div className="w-11 h-11 rounded-2xl bg-accent/20 border border-accent/35 flex items-center justify-center text-accent-light group-hover/card:scale-110 transition-transform">
@@ -1166,7 +1211,11 @@ export default function FileManager({ onNavigateToPlayer: _onNavigateToPlayer }:
                                   <span className="w-0.5 h-2 bg-accent animate-pulse rounded-full" />
                                 </div>
                               ) : category === 'video' ? (
-                                <VideoIcon className="w-4 h-4" />
+                                <VideoThumbnail
+                                  filePath={file.path}
+                                  alt={file.name}
+                                  compact
+                                />
                               ) : (
                                 <Music className="w-4 h-4" />
                               )}

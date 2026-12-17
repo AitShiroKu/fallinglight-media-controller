@@ -13,6 +13,7 @@ import {
   saveUploadedFile,
   isAllowedExtension,
 } from "../utils/storage";
+import { getVideoThumbnailPath } from "../utils/transcoder";
 
 export const fileRoutes = requireAuth(
   new Elysia({ prefix: "/api/files" }).use(authGuard),
@@ -27,6 +28,23 @@ export const fileRoutes = requireAuth(
     query: t.Optional(t.Object({
       folder: t.Optional(t.String()),
     })),
+  })
+
+  // GET /api/files/thumbnail?path=... — Serve cached video frame thumbnail
+  .get("/thumbnail", async ({ query, set }) => {
+    const relPath = query?.path || "";
+    const thumbPath = await getVideoThumbnailPath(relPath);
+    if (!thumbPath) {
+      set.status = 404;
+      return { error: "Thumbnail unavailable" };
+    }
+    set.headers["content-type"] = "image/jpeg";
+    set.headers["cache-control"] = "private, max-age=86400";
+    return Bun.file(thumbPath);
+  }, {
+    query: t.Object({
+      path: t.String(),
+    }),
   })
 
   // POST /api/files/upload — Upload media file(s) into root or specific folder

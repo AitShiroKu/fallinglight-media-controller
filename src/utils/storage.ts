@@ -147,7 +147,7 @@ export async function listFiles(targetFolder: string = ""): Promise<FileInfo[]> 
     async function walk(dir: string, currentRelFolder: string) {
       const entries = await readdir(dir, { withFileTypes: true });
       for (const entry of entries) {
-        if (entry.name === ".renditions") continue;
+        if (entry.name === ".renditions" || entry.name === ".thumbnails") continue;
         const fullPath = join(dir, entry.name);
         if (entry.isDirectory()) {
           const nextRel = currentRelFolder ? `${currentRelFolder}/${entry.name}` : entry.name;
@@ -191,7 +191,7 @@ export async function listFolders(): Promise<FolderInfo[]> {
       let totalBytes = 0;
 
       for (const entry of entries) {
-        if (entry.name === ".renditions") continue;
+        if (entry.name === ".renditions" || entry.name === ".thumbnails") continue;
         const fullPath = join(dir, entry.name);
         if (entry.isDirectory()) {
           const folderRel = currentRel ? `${currentRel}/${entry.name}` : entry.name;

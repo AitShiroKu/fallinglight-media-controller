@@ -78,27 +78,39 @@ export default function PhoneCamModal({ isOpen, onClose }: PhoneCamModalProps) {
   }, [isOpen, ensurePhoneCamReady]);
 
   const hostOptions = useMemo(() => {
-    const options: Array<{ value: string; label: string; isLan: boolean }> = [];
+    const options: Array<{ value: string; url: string; label: string; isLan: boolean }> = [];
     const seen = new Set<string>();
+
+    const addOption = (url: string, label: string, isLan: boolean) => {
+      if (!seen.has(url)) {
+        seen.add(url);
+        options.push({ value: url, url, label, isLan });
+      }
+    };
+
+    // When accessed over HTTPS (e.g. ZakuraCloud reverse proxy), put the current HTTPS origin first
+    if (protocol === 'https:' && currentHost) {
+      addOption(
+        `${protocol}//${currentHost}/cam`,
+        `HTTPS — ${currentHost}`,
+        !isLoopbackHost(currentHostname)
+      );
+    }
 
     const port = networkInfo?.port ?? Number(window.location.port || 6140);
     if (networkInfo?.lanIps?.length) {
       for (const ip of networkInfo.lanIps) {
-        const hostVal = formatHostWithPort(ip, port, protocol);
-        if (!seen.has(hostVal)) {
-          seen.add(hostVal);
-          options.push({ value: hostVal, label: `LAN — ${hostVal}`, isLan: true });
-        }
+        const hostVal = formatHostWithPort(ip, port, 'http:');
+        addOption(`http://${hostVal}/cam`, `LAN (HTTP) — ${hostVal}`, true);
       }
     }
 
-    if (currentHost && !seen.has(currentHost)) {
-      seen.add(currentHost);
-      options.push({
-        value: currentHost,
-        label: `${t('phone_cam_current_host')} — ${currentHost}`,
-        isLan: !isLoopbackHost(currentHostname),
-      });
+    if (currentHost) {
+      addOption(
+        `${protocol}//${currentHost}/cam`,
+        `${t('phone_cam_current_host')} — ${currentHost}`,
+        !isLoopbackHost(currentHostname)
+      );
     }
 
     return options;
@@ -108,18 +120,18 @@ export default function PhoneCamModal({ isOpen, onClose }: PhoneCamModalProps) {
     if (!isOpen || hostOptions.length === 0) return;
     if (selectedHost && hostOptions.some((o) => o.value === selectedHost)) return;
 
-    // Prefer first LAN IP if browsing from localhost, otherwise prefer current host
+    // Prefer first LAN IP if browsing from localhost, otherwise prefer current origin
     if (isLoopbackHost(currentHostname)) {
       const firstLan = hostOptions.find((o) => o.isLan);
       setSelectedHost(firstLan ? firstLan.value : hostOptions[0].value);
     } else {
-      const matchCurrent = hostOptions.find((o) => o.value === currentHost);
+      const currentUrl = `${protocol}//${currentHost}/cam`;
+      const matchCurrent = hostOptions.find((o) => o.value === currentUrl);
       setSelectedHost(matchCurrent ? matchCurrent.value : hostOptions[0].value);
     }
-  }, [isOpen, hostOptions, selectedHost, currentHost, currentHostname]);
+  }, [isOpen, hostOptions, selectedHost, protocol, currentHost, currentHostname]);
 
-  const activeHost = selectedHost || currentHost;
-  const camUrl = `${protocol}//${activeHost}/cam`;
+  const camUrl = selectedHost || `${protocol}//${currentHost}/cam`;
 
   const qrData = useMemo(() => {
     try {
@@ -243,7 +255,7 @@ export default function PhoneCamModal({ isOpen, onClose }: PhoneCamModalProps) {
                   </button>
                 </div>
                 <select
-                  value={activeHost}
+                  value={camUrl}
                   onChange={(e) => setSelectedHost(e.target.value)}
                   className="w-full bg-dark-800 border border-dark-500 rounded-xl px-2.5 py-2 text-xs font-mono text-gray-100 focus:outline-none focus:border-accent"
                 >
@@ -349,17 +361,19 @@ export default function PhoneCamModal({ isOpen, onClose }: PhoneCamModalProps) {
           </div>
 
           {/* HTTPS / Mobile Browser Security Note */}
-          <div className="bg-amber-500/10 border border-amber-500/30 rounded-xl p-3 flex items-start gap-2.5 text-[11px] text-amber-100/90 leading-relaxed">
-            <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-            <div>
-              <div className="font-bold text-amber-300 mb-0.5">
-                {t('phone_cam_https_title')}
+          {!camUrl.startsWith('https://') && (
+            <div className="bg-amber-500/10 border border-amber-500/30 rounded-xl p-3 flex items-start gap-2.5 text-[11px] text-amber-100/90 leading-relaxed">
+              <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+              <div>
+                <div className="font-bold text-amber-300 mb-0.5">
+                  {t('phone_cam_https_title')}
+                </div>
+                <p className="text-amber-100/80">
+                  {t('phone_cam_https_note')}
+                </p>
               </div>
-              <p className="text-amber-100/80">
-                {t('phone_cam_https_note')}
-              </p>
             </div>
-          </div>
+          )}
         </div>
       </div>
     </div>

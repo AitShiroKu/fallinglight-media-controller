@@ -1972,6 +1972,34 @@ describe("Security, Performance & Bug-Fix Regressions", () => {
     expect(fileMgrCode).toContain("usePlayerStore((s) => s.currentTrack)");
     expect(fileMgrCode).not.toContain("= usePlayerStore();");
   });
+
+  it("excludes .thumbnails from listFiles/listFolders and protects /api/files/thumbnail", async () => {
+    const thumbsDir = path.join(UPLOADS_DIR, ".thumbnails");
+    fs.mkdirSync(thumbsDir, { recursive: true });
+    const dummyThumb = path.join(thumbsDir, "dummy.jpg");
+    fs.writeFileSync(dummyThumb, "not-a-jpeg");
+
+    try {
+      const folders = await listFolders();
+      expect(folders.some((f) => f.path === ".thumbnails")).toBe(false);
+      const files = await listFiles("");
+      expect(files.some((f) => f.path.startsWith(".thumbnails"))).toBe(false);
+
+      const app = new Elysia().use(fileRoutes);
+      const unauthRes = await app.handle(new Request("http://localhost/api/files/thumbnail?path=test.mp4"));
+      expect(unauthRes.status).toBe(401);
+
+      const token = await createSessionToken();
+      const missingRes = await app.handle(
+        new Request("http://localhost/api/files/thumbnail?path=../../etc/passwd.mp4", {
+          headers: { cookie: `session=${token}` },
+        })
+      );
+      expect(missingRes.status).toBe(404);
+    } finally {
+      fs.rmSync(dummyThumb, { force: true });
+    }
+  });
 });
 
 

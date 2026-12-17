@@ -9,6 +9,7 @@ import { createHash } from "node:crypto";
 import { UPLOADS_DIR, isVideoFile, sanitizeFilePath, isWithinUploadsDir } from "./storage";
 
 export const RENDITIONS_CACHE_DIR = join(UPLOADS_DIR, ".renditions");
+export const THUMBNAILS_CACHE_DIR = join(UPLOADS_DIR, ".thumbnails");
 
 export const SUPPORTED_RESOLUTIONS: Record<string, number> = {
   "1080p": 1080,
@@ -29,6 +30,25 @@ function getVideoMimeType(filePath: string): string {
 }
 
 const activeJobs = new Map<string, Promise<string>>();
+const activeThumbJobs = new Map<string, Promise<string | null>>();
+
+const MAX_CONCURRENT_THUMB_JOBS = 3;
+let runningThumbJobs = 0;
+const thumbQueue: Array<() => void> = [];
+
+async function withThumbSlot<T>(fn: () => Promise<T>): Promise<T> {
+  if (runningThumbJobs >= MAX_CONCURRENT_THUMB_JOBS) {
+    await new Promise<void>((resolveSlot) => thumbQueue.push(resolveSlot));
+  }
+  runningThumbJobs++;
+  try {
+    return await fn();
+  } finally {
+    runningThumbJobs--;
+    const next = thumbQueue.shift();
+    if (next) next();
+  }
+}
 
 export interface RenditionResult {
   path: string;
@@ -187,6 +207,101 @@ export async function getVideoRenditionPath(
   } finally {
     if (activeJobs.get(cacheFilePath) === job) {
       activeJobs.delete(cacheFilePath);
+    }
+  }
+}
+
+async function runFfmpegFrameExtract(sourcePath: string, seekTime: string, outPath: string): Promise<boolean> {
+  try {
+    const proc = Bun.spawn(
+      [
+        "ffmpeg",
+        "-ss",
+        seekTime,
+        "-i",
+        sourcePath,
+        "-frames:v",
+        "1",
+        "-vf",
+        "scale=480:-2",
+        "-q:v",
+        "4",
+        outPath,
+        "-y",
+      ],
+      { stdout: "ignore", stderr: "ignore" }
+    );
+    const exitCode = await proc.exited;
+    if (exitCode !== 0) return false;
+    const outStat = await stat(outPath);
+    return outStat.size > 0;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Extract and cache a JPEG thumbnail frame for an uploaded video file.
+ * Deduplicates concurrent requests and bounds parallel ffmpeg processes.
+ */
+export async function getVideoThumbnailPath(relativeFilePath: string): Promise<string | null> {
+  const sanitized = sanitizeFilePath(relativeFilePath);
+  if (!sanitized) return null;
+
+  const fullSourcePath = resolve(UPLOADS_DIR, sanitized);
+  if (!isWithinUploadsDir(fullSourcePath, false)) return null;
+  if (!isVideoFile(fullSourcePath)) return null;
+
+  let sourceStat;
+  try {
+    sourceStat = await stat(fullSourcePath);
+    if (!sourceStat.isFile()) return null;
+  } catch {
+    return null;
+  }
+
+  await mkdir(THUMBNAILS_CACHE_DIR, { recursive: true });
+
+  const hashKey = `thumb:${sanitized}:${sourceStat.size}:${sourceStat.mtimeMs}`;
+  const hash = createHash("md5").update(hashKey).digest("hex").slice(0, 16);
+  const cacheFilePath = join(THUMBNAILS_CACHE_DIR, `${hash}.jpg`);
+
+  try {
+    const cacheStat = await stat(cacheFilePath);
+    if (cacheStat.size > 0) return cacheFilePath;
+  } catch {}
+
+  const existing = activeThumbJobs.get(cacheFilePath);
+  if (existing) {
+    return existing;
+  }
+
+  const job = withThumbSlot(async (): Promise<string | null> => {
+    const tempPath = `${cacheFilePath}.tmp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}.jpg`;
+    try {
+      let ok = await runFfmpegFrameExtract(fullSourcePath, "00:00:02", tempPath);
+      if (!ok) {
+        try { await unlink(tempPath); } catch {}
+        ok = await runFfmpegFrameExtract(fullSourcePath, "00:00:00", tempPath);
+      }
+      if (ok) {
+        await rename(tempPath, cacheFilePath);
+        return cacheFilePath;
+      }
+      try { await unlink(tempPath); } catch {}
+      return null;
+    } catch {
+      try { await unlink(tempPath); } catch {}
+      return null;
+    }
+  });
+
+  activeThumbJobs.set(cacheFilePath, job);
+  try {
+    return await job;
+  } finally {
+    if (activeThumbJobs.get(cacheFilePath) === job) {
+      activeThumbJobs.delete(cacheFilePath);
     }
   }
 }
