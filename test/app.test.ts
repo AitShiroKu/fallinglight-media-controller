@@ -6,12 +6,16 @@ import { schedulerRoutes } from "../src/routes/scheduler";
 import { settingsRoutes } from "../src/routes/settings";
 import { streamingRoutes } from "../src/routes/streaming";
 import { youtubeRoutes, parseSearchResults, SEARCH_MAX_QUERY } from "../src/routes/youtube";
-import { createSessionToken, isValidToken } from "../src/middleware/auth-guard";
+import { createSessionToken, isValidToken, safeEqual } from "../src/middleware/auth-guard";
 import {
   sanitizeFilename,
   sanitizeFolderName,
   isAllowedExtension,
   isVideoFile,
+  isWithinUploadsDir,
+  listFolders,
+  listFiles,
+  UPLOADS_DIR,
   initStorage,
   loadSchedules,
   saveSchedules,
@@ -1781,6 +1785,106 @@ describe("Streaming Room Auto-Attachment & Standby Receiver Pool", () => {
     });
   });
 });
+
+describe("Security, Performance & Bug-Fix Regressions", () => {
+  it("prevents path-traversal prefix bypass (e.g. uploads_evil) via isWithinUploadsDir", () => {
+    expect(isWithinUploadsDir(UPLOADS_DIR, true)).toBe(true);
+    expect(isWithinUploadsDir(UPLOADS_DIR, false)).toBe(false);
+    expect(isWithinUploadsDir(path.join(UPLOADS_DIR, "sub", "track.mp3"), false)).toBe(true);
+    expect(isWithinUploadsDir(`${UPLOADS_DIR}_evil/secret.mp3`, true)).toBe(false);
+    expect(isWithinUploadsDir(`${UPLOADS_DIR}_evil/secret.mp3`, false)).toBe(false);
+    expect(isWithinUploadsDir(path.resolve(UPLOADS_DIR, "..", "package.json"), true)).toBe(false);
+  });
+
+  it("single-pass listFolders aggregates nested folder counts/sizes and excludes .renditions", async () => {
+    const testRoot = path.join(UPLOADS_DIR, "__opt_test_tree");
+    const nestedDir = path.join(testRoot, "nested");
+    const renditionsDir = path.join(UPLOADS_DIR, ".renditions");
+    fs.mkdirSync(nestedDir, { recursive: true });
+    fs.mkdirSync(renditionsDir, { recursive: true });
+
+    const rootFile = path.join(testRoot, "a.mp3");
+    const nestedFile = path.join(nestedDir, "b.mp4");
+    const cachedRendition = path.join(renditionsDir, "cached_720p.mp4");
+    fs.writeFileSync(rootFile, "12345");
+    fs.writeFileSync(nestedFile, "1234567890");
+    fs.writeFileSync(cachedRendition, "cacheddata");
+
+    try {
+      const folders = await listFolders();
+      const parent = folders.find((f) => f.path === "__opt_test_tree");
+      const child = folders.find((f) => f.path === "__opt_test_tree/nested");
+      const hidden = folders.find((f) => f.path === ".renditions");
+
+      expect(parent).toBeDefined();
+      expect(parent!.fileCount).toBe(2);
+      expect(parent!.totalSizeBytes).toBe(15);
+
+      expect(child).toBeDefined();
+      expect(child!.fileCount).toBe(1);
+      expect(child!.totalSizeBytes).toBe(10);
+
+      expect(hidden).toBeUndefined();
+
+      const files = await listFiles("");
+      expect(files.some((f) => f.path.startsWith(".renditions"))).toBe(false);
+    } finally {
+      fs.rmSync(testRoot, { recursive: true, force: true });
+      fs.rmSync(cachedRendition, { force: true });
+    }
+  });
+
+  it("returns accurate mimeType on RenditionResult for original video files", async () => {
+    const tmpMp4 = path.join(UPLOADS_DIR, "__opt_mime_test.mp4");
+    const tmpWebm = path.join(UPLOADS_DIR, "__opt_mime_test.webm");
+    fs.writeFileSync(tmpMp4, "fake-mp4");
+    fs.writeFileSync(tmpWebm, "fake-webm");
+    try {
+      const resMp4 = await getVideoRenditionPath("__opt_mime_test.mp4", "original");
+      const resWebm = await getVideoRenditionPath("__opt_mime_test.webm", "original");
+      expect(resMp4?.mimeType).toBe("video/mp4");
+      expect(resWebm?.mimeType).toBe("video/webm");
+    } finally {
+      fs.rmSync(tmpMp4, { force: true });
+      fs.rmSync(tmpWebm, { force: true });
+    }
+  });
+
+  it("performs constant-time comparison with safeEqual", () => {
+    expect(safeEqual("secret-token-123", "secret-token-123")).toBe(true);
+    expect(safeEqual("secret-token-123", "secret-token-124")).toBe(false);
+    expect(safeEqual("short", "much-longer-string")).toBe(false);
+    expect(safeEqual("", "")).toBe(true);
+  });
+
+  it("verifies streaming.ts uses isSocketAlive in relayToController and /clean-dead", () => {
+    const code = fs.readFileSync(path.resolve(process.cwd(), "src/routes/streaming.ts"), "utf-8");
+    expect(code).not.toContain("activeRoom.controllerWs.readyState === 1");
+    expect(code).toContain("isSocketAlive(activeRoom.controllerWs)");
+  });
+
+  it("verifies scheduler-daemon.ts sends receiver-compatible level on volume broadcast", () => {
+    const code = fs.readFileSync(path.resolve(process.cwd(), "src/services/scheduler-daemon.ts"), "utf-8");
+    expect(code).toContain("level: targetVol");
+  });
+
+  it("verifies frontend performance & leak fixes in AudioEngine, PlaylistDeck, and FileManager", () => {
+    const audioCode = fs.readFileSync(path.resolve(process.cwd(), "frontend/src/services/audio-engine.ts"), "utf-8");
+    expect(audioCode).toContain("mediaSourceMap = new WeakMap");
+    expect(audioCode).toContain("removeEventListener('ended', this.handleVideoEnded)");
+    expect(audioCode).toContain("lastVuWasZero");
+    expect(audioCode).toContain("cancelFadeTimeout");
+
+    const playlistCode = fs.readFileSync(path.resolve(process.cwd(), "frontend/src/components/PlaylistDeck.tsx"), "utf-8");
+    expect(playlistCode).toContain("usePlayerStore((s) => s.isPlaying)");
+    expect(playlistCode).not.toContain("= usePlayerStore();");
+
+    const fileMgrCode = fs.readFileSync(path.resolve(process.cwd(), "frontend/src/components/FileManager.tsx"), "utf-8");
+    expect(fileMgrCode).toContain("usePlayerStore((s) => s.currentTrack)");
+    expect(fileMgrCode).not.toContain("= usePlayerStore();");
+  });
+});
+
 
 
 

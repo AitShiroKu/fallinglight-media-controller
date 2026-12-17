@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { useFileStore, FileItem, FolderItem } from '../stores/useFileStore';
 import { usePlaylistStore } from '../stores/usePlaylistStore';
 import { usePlayerStore } from '../stores/usePlayerStore';
@@ -55,8 +55,14 @@ export default function FileManager({ onNavigateToPlayer }: FileManagerProps = {
     setDraggedFilePath,
   } = useFileStore();
 
-  const { addTrack, playFolder, playFile } = usePlaylistStore();
-  const { currentTrack, isPlaying, togglePlay } = usePlayerStore();
+  const addTrack = usePlaylistStore((s) => s.addTrack);
+  const playFolder = usePlaylistStore((s) => s.playFolder);
+  const playFile = usePlaylistStore((s) => s.playFile);
+
+  // Fine-grained selectors so currentTime ticks do not re-render the file table
+  const currentTrack = usePlayerStore((s) => s.currentTrack);
+  const isPlaying = usePlayerStore((s) => s.isPlaying);
+  const togglePlay = usePlayerStore((s) => s.togglePlay);
   const { t } = useI18n();
 
   // Modals
@@ -80,29 +86,33 @@ export default function FileManager({ onNavigateToPlayer }: FileManagerProps = {
   }, [loadFiles]);
 
   // Filter folders: direct children of currentFolder
-  const currentFolders = folders.filter((f) => {
-    if (!currentFolder) {
-      // Root: show folders with no '/'
-      return !f.path.includes('/');
-    }
-    // Subfolder: must start with currentFolder + '/', and not have further slashes
-    if (f.path.startsWith(currentFolder + '/')) {
-      const rest = f.path.slice(currentFolder.length + 1);
-      return !rest.includes('/');
-    }
-    return false;
-  });
+  const currentFolders = useMemo(() => {
+    return folders.filter((f) => {
+      if (!currentFolder) {
+        // Root: show folders with no '/'
+        return !f.path.includes('/');
+      }
+      // Subfolder: must start with currentFolder + '/', and not have further slashes
+      if (f.path.startsWith(currentFolder + '/')) {
+        const rest = f.path.slice(currentFolder.length + 1);
+        return !rest.includes('/');
+      }
+      return false;
+    });
+  }, [folders, currentFolder]);
 
   // Filter files:
   // If searchQuery is present: match across all files
   // If no searchQuery: match files belonging directly to currentFolder
-  const searchLower = searchQuery.trim().toLowerCase();
-  const displayedFiles = files.filter((f) => {
-    if (searchLower) {
-      return f.name.toLowerCase().includes(searchLower) || f.path.toLowerCase().includes(searchLower);
-    }
-    return f.folder === currentFolder;
-  });
+  const displayedFiles = useMemo(() => {
+    const searchLower = searchQuery.trim().toLowerCase();
+    return files.filter((f) => {
+      if (searchLower) {
+        return f.name.toLowerCase().includes(searchLower) || f.path.toLowerCase().includes(searchLower);
+      }
+      return f.folder === currentFolder;
+    });
+  }, [files, searchQuery, currentFolder]);
 
   // Breadcrumbs
   const breadcrumbSegments = currentFolder ? currentFolder.split('/') : [];
@@ -713,7 +723,7 @@ export default function FileManager({ onNavigateToPlayer }: FileManagerProps = {
 
                             {/* Download File */}
                             <a
-                              href={`/uploads/${encodeURI(file.path)}`}
+                              href={`/uploads/${file.path.split('/').map(encodeURIComponent).join('/')}`}
                               download={file.name}
                               onMouseDown={(e) => e.stopPropagation()}
                               onClick={(e) => e.stopPropagation()}

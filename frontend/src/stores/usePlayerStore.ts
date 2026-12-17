@@ -9,6 +9,7 @@ interface PlayerState {
   currentTime: number;
   duration: number;
   volume: number;
+  previousVolume: number;
   isMuted: boolean;
   isDucked: boolean;
   currentTrack: {
@@ -37,6 +38,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     currentTime: 0,
     duration: 0,
     volume: 0.8,
+    previousVolume: 0.8,
     isMuted: false,
     isDucked: false,
     currentTrack: null,
@@ -106,27 +108,28 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
 
     setVolume: (vol: number) => {
       const clamped = Math.max(0, Math.min(1, vol));
+      // audioEngine.setVolume already broadcasts volume to streamController when streaming
       audioEngine.setVolume(clamped);
-      if (streamController.isStreaming) {
-        streamController.sendVolume(clamped * 100);
-      }
-      set({ volume: clamped, isMuted: clamped === 0 });
+      set((state) => ({
+        volume: clamped,
+        previousVolume: clamped > 0 ? clamped : state.previousVolume,
+        isMuted: clamped === 0,
+      }));
     },
 
     toggleMute: () => {
-      if (get().isMuted) {
-        const restored = 0.8;
+      const { isMuted, volume, previousVolume } = get();
+      if (isMuted) {
+        const restored = previousVolume > 0 ? previousVolume : 0.8;
         audioEngine.setVolume(restored);
-        if (streamController.isStreaming) {
-          streamController.sendVolume(restored * 100);
-        }
         set({ volume: restored, isMuted: false });
       } else {
         audioEngine.setVolume(0);
-        if (streamController.isStreaming) {
-          streamController.sendVolume(0);
-        }
-        set({ volume: 0, isMuted: true });
+        set({
+          previousVolume: volume > 0 ? volume : previousVolume,
+          volume: 0,
+          isMuted: true,
+        });
       }
     },
 

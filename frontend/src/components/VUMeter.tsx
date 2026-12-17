@@ -7,7 +7,7 @@ interface VUMeterProps {
   className?: string;
 }
 
-export default function VUMeter({ vu: propVU, className = '' }: VUMeterProps) {
+function VUMeter({ vu: propVU, className = '' }: VUMeterProps) {
   const storeVU = useVUStore((s) => s.vu);
   const vu = propVU || storeVU;
   const leftPercent = Math.min(100, Math.round(vu.left * 100));
@@ -64,3 +64,5 @@ export default function VUMeter({ vu: propVU, className = '' }: VUMeterProps) {
     </div>
   );
 }
+
+export default React.memo(VUMeter);

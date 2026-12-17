@@ -19,26 +19,28 @@ import {
   Flame,
 } from 'lucide-react';
 
+function PlayerSeekbar() {
+  const currentTime = usePlayerStore((s) => s.currentTime);
+  const duration = usePlayerStore((s) => s.duration);
+  const seek = usePlayerStore((s) => s.seek);
+  return <Seekbar currentTime={currentTime} duration={duration} onSeek={seek} />;
+}
+
 export default function PlayerDeck() {
   const { t } = useI18n();
-  const {
-    isPlaying,
-    isPaused,
-    currentTime,
-    duration,
-    volume,
-    isMuted,
-    isDucked,
-    currentTrack,
-    togglePlay,
-    stop,
-    seek,
-    setVolume,
-    toggleMute,
-    toggleDucking,
-  } = usePlayerStore();
+  const isPlaying = usePlayerStore((s) => s.isPlaying);
+  const volume = usePlayerStore((s) => s.volume);
+  const isMuted = usePlayerStore((s) => s.isMuted);
+  const isDucked = usePlayerStore((s) => s.isDucked);
+  const currentTrack = usePlayerStore((s) => s.currentTrack);
+  const togglePlay = usePlayerStore((s) => s.togglePlay);
+  const stop = usePlayerStore((s) => s.stop);
+  const setVolume = usePlayerStore((s) => s.setVolume);
+  const toggleMute = usePlayerStore((s) => s.toggleMute);
+  const toggleDucking = usePlayerStore((s) => s.toggleDucking);
 
-  const { next, previous } = usePlaylistStore();
+  const next = usePlaylistStore((s) => s.next);
+  const previous = usePlaylistStore((s) => s.previous);
 
   return (
     <div className="w-full md:w-[380px] lg:w-[440px] bg-dark-800/90 border border-dark-500/80 rounded-3xl p-4 sm:p-5 flex flex-col gap-4 shadow-2xl shrink-0 overflow-hidden">
@@ -56,9 +58,9 @@ export default function PlayerDeck() {
         </h3>
       </div>
 
-      {/* Interactive Seekbar */}
+      {/* Interactive Seekbar (isolated subscription so time ticks don't re-render PlayerDeck) */}
       <div className="px-1">
-        <Seekbar currentTime={currentTime} duration={duration} onSeek={seek} />
+        <PlayerSeekbar />
       </div>
 
       {/* Transport Deck Controls */}

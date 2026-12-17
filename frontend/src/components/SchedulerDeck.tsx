@@ -56,10 +56,34 @@ export default function SchedulerDeck() {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const importFileRef = useRef<HTMLInputElement>(null);
+  const statusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const errorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     loadSchedules();
+    return () => {
+      if (statusTimerRef.current) clearTimeout(statusTimerRef.current);
+      if (errorTimerRef.current) clearTimeout(errorTimerRef.current);
+    };
   }, [loadSchedules]);
+
+  const showStatus = (msg: string) => {
+    if (statusTimerRef.current) clearTimeout(statusTimerRef.current);
+    setStatusMessage(msg);
+    statusTimerRef.current = setTimeout(() => {
+      setStatusMessage(null);
+      statusTimerRef.current = null;
+    }, 4000);
+  };
+
+  const showError = (msg: string) => {
+    if (errorTimerRef.current) clearTimeout(errorTimerRef.current);
+    setErrorMessage(msg);
+    errorTimerRef.current = setTimeout(() => {
+      setErrorMessage(null);
+      errorTimerRef.current = null;
+    }, 4000);
+  };
 
   const handleEdit = (job: ScheduleJob) => {
     setEditingJob(job);
@@ -83,19 +107,16 @@ export default function SchedulerDeck() {
 
     const res = await importSchedules(file);
     if (res.success) {
-      setStatusMessage(`Imported ${res.imported} schedule(s) successfully!`);
-      setTimeout(() => setStatusMessage(null), 4000);
+      showStatus(`Imported ${res.imported} schedule(s) successfully!`);
     } else {
-      setErrorMessage(res.error || 'Failed to import schedules');
-      setTimeout(() => setErrorMessage(null), 4000);
+      showError(res.error || 'Failed to import schedules');
     }
     e.target.value = '';
   };
 
   const handleTestPlay = async (job: ScheduleJob) => {
-    setStatusMessage(`${t('status_scheduled')}: ${job.name} (Test Play)`);
+    showStatus(`${t('status_scheduled')}: ${job.name} (Test Play)`);
     await schedulerEngine.testPlay(job);
-    setTimeout(() => setStatusMessage(null), 4000);
   };
 
   const formatScheduleTiming = (job: ScheduleJob) => {

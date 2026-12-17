@@ -22,6 +22,7 @@ class AudioEngineService {
 
   private audioSourceNode: MediaElementAudioSourceNode | null = null;
   private videoSourceNode: MediaElementAudioSourceNode | null = null;
+  private mediaSourceMap = new WeakMap<HTMLMediaElement, MediaElementAudioSourceNode>();
   private volumeGainNode: GainNode | null = null;
   private duckGainNode: GainNode | null = null;
   private analyserLeft: AnalyserNode | null = null;
@@ -37,6 +38,8 @@ class AudioEngineService {
   private duckDuration = 300;
 
   private vuInterval: number | null = null;
+  private lastVuWasZero = true;
+  private fadeTimeout: number | null = null;
   private vuListeners: Set<VULocationCallback> = new Set();
   private onEndedCallback: (() => void) | null = null;
   private onTimeUpdateCallback: ((time: number, duration: number) => void) | null = null;
@@ -79,8 +82,56 @@ class AudioEngineService {
     });
   }
 
+  private handleVideoEnded = () => {
+    if (this.activeMedia === this.videoEl && this.onEndedCallback) {
+      this.notifyEnded();
+    }
+  };
+
+  private handleVideoTimeUpdate = () => {
+    if (this.isVideoMode && this.onTimeUpdateCallback && this.videoEl?.duration) {
+      this.onTimeUpdateCallback(this.videoEl.currentTime, this.videoEl.duration);
+    }
+  };
+
+  private handleVideoLoadedMetadata = () => {
+    if (this.isVideoMode && this.onTimeUpdateCallback && this.videoEl?.duration) {
+      this.onTimeUpdateCallback(this.videoEl.currentTime, this.videoEl.duration);
+    }
+  };
+
+  private connectVideoSourceNode(el: HTMLVideoElement) {
+    if (!this.ctx || !this.duckGainNode) return;
+    try {
+      let node = this.mediaSourceMap.get(el);
+      if (!node) {
+        node = this.ctx.createMediaElementSource(el);
+        this.mediaSourceMap.set(el, node);
+      }
+      if (this.videoSourceNode && this.videoSourceNode !== node) {
+        try { this.videoSourceNode.disconnect(); } catch {}
+      }
+      node.connect(this.duckGainNode);
+      this.videoSourceNode = node;
+    } catch (e) {
+      console.warn('[AudioEngine] Video source connection warning:', e);
+    }
+  }
+
   public setVideoElement(videoEl: HTMLVideoElement | null) {
     if (this.videoEl === videoEl) return;
+
+    // Detach listeners and audio routing from previous video element
+    if (this.videoEl) {
+      this.videoEl.removeEventListener('ended', this.handleVideoEnded);
+      this.videoEl.removeEventListener('timeupdate', this.handleVideoTimeUpdate);
+      this.videoEl.removeEventListener('loadedmetadata', this.handleVideoLoadedMetadata);
+      if (this.videoSourceNode) {
+        try { this.videoSourceNode.disconnect(); } catch {}
+        this.videoSourceNode = null;
+      }
+    }
+
     this.videoEl = videoEl;
     if (this.videoEl) {
       this.videoEl.crossOrigin = 'anonymous';
@@ -88,13 +139,8 @@ class AudioEngineService {
       this.videoEl.playsInline = true;
 
       // Connect video source node if AudioContext exists
-      if (this.ctx && !this.videoSourceNode && this.duckGainNode) {
-        try {
-          this.videoSourceNode = this.ctx.createMediaElementSource(this.videoEl);
-          this.videoSourceNode.connect(this.duckGainNode);
-        } catch (e) {
-          console.warn('[AudioEngine] Video source connection warning:', e);
-        }
+      if (this.ctx && this.duckGainNode) {
+        this.connectVideoSourceNode(this.videoEl);
       }
 
       // If a video track was playing or loaded, sync into this video element immediately
@@ -126,23 +172,9 @@ class AudioEngineService {
         }
       }
 
-      this.videoEl.addEventListener('ended', () => {
-        if (this.activeMedia === this.videoEl && this.onEndedCallback) {
-          this.notifyEnded();
-        }
-      });
-
-      this.videoEl.addEventListener('timeupdate', () => {
-        if (this.isVideoMode && this.onTimeUpdateCallback && this.videoEl?.duration) {
-          this.onTimeUpdateCallback(this.videoEl.currentTime, this.videoEl.duration);
-        }
-      });
-
-      this.videoEl.addEventListener('loadedmetadata', () => {
-        if (this.isVideoMode && this.onTimeUpdateCallback && this.videoEl?.duration) {
-          this.onTimeUpdateCallback(this.videoEl.currentTime, this.videoEl.duration);
-        }
-      });
+      this.videoEl.addEventListener('ended', this.handleVideoEnded);
+      this.videoEl.addEventListener('timeupdate', this.handleVideoTimeUpdate);
+      this.videoEl.addEventListener('loadedmetadata', this.handleVideoLoadedMetadata);
     }
   }
 
@@ -230,12 +262,7 @@ class AudioEngineService {
       }
 
       if (this.videoEl && !this.videoSourceNode) {
-        try {
-          this.videoSourceNode = this.ctx.createMediaElementSource(this.videoEl);
-          this.videoSourceNode.connect(this.duckGainNode);
-        } catch (e) {
-          console.warn('[AudioEngine] Video source connection warning:', e);
-        }
+        this.connectVideoSourceNode(this.videoEl);
       }
     }
   }
@@ -244,7 +271,15 @@ class AudioEngineService {
     return this.isVideoMode && this.videoEl ? this.videoEl : this.audioEl;
   }
 
+  private cancelFadeTimeout() {
+    if (this.fadeTimeout !== null) {
+      clearTimeout(this.fadeTimeout);
+      this.fadeTimeout = null;
+    }
+  }
+
   public async play(url: string, isVideo = false, filename?: string, loop = 1) {
+    this.cancelFadeTimeout();
     this.currentUrl = url;
     this.isVideoMode = isVideo;
 
@@ -262,6 +297,7 @@ class AudioEngineService {
 
     if (this.volumeGainNode && this.ctx) {
       try {
+        this.volumeGainNode.gain.cancelScheduledValues(this.ctx.currentTime);
         this.volumeGainNode.gain.setValueAtTime(this.currentVolume, this.ctx.currentTime);
       } catch {}
     }
@@ -309,6 +345,7 @@ class AudioEngineService {
   }
 
   public async resume() {
+    this.cancelFadeTimeout();
     if (this.ctx && this.ctx.state === 'suspended') {
       await this.ctx.resume().catch(() => {});
     }
@@ -340,6 +377,7 @@ class AudioEngineService {
   }
 
   public stop() {
+    this.cancelFadeTimeout();
     if (this.remoteMode || streamController.isStreaming) {
       streamController.sendStop();
     }
@@ -352,6 +390,7 @@ class AudioEngineService {
   }
 
   public async stopWithFade(duration = this.fadeDuration) {
+    this.cancelFadeTimeout();
     if (!this.ctx || !this.volumeGainNode) {
       this.stop();
       return;
@@ -362,7 +401,8 @@ class AudioEngineService {
     this.volumeGainNode.gain.setValueAtTime(curr, now);
     this.volumeGainNode.gain.linearRampToValueAtTime(0, now + duration);
 
-    setTimeout(() => {
+    this.fadeTimeout = window.setTimeout(() => {
+      this.fadeTimeout = null;
       this.stop();
       if (this.volumeGainNode && this.ctx) {
         this.volumeGainNode.gain.setValueAtTime(this.currentVolume, this.ctx.currentTime);
@@ -485,9 +525,15 @@ class AudioEngineService {
         if (this.remoteMode || streamController.isStreaming) {
           return;
         }
-        this.broadcastVU({ left: 0, right: 0, leftDb: -60, rightDb: -60 });
+        // Only emit a single zero frame when transitioning to idle (avoids 25 FPS idle re-renders)
+        if (!this.lastVuWasZero) {
+          this.lastVuWasZero = true;
+          this.broadcastVU({ left: 0, right: 0, leftDb: -60, rightDb: -60 });
+        }
         return;
       }
+
+      this.lastVuWasZero = false;
 
       this.analyserLeft.getByteTimeDomainData(leftData);
       this.analyserRight.getByteTimeDomainData(rightData);

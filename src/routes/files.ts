@@ -2,7 +2,6 @@
  * File Routes — Upload, download, list, and delete media files (audio & video).
  */
 import { Elysia, t } from "elysia";
-import { join } from "node:path";
 import { authGuard, requireAuth } from "../middleware/auth-guard";
 import {
   listFiles,
@@ -13,7 +12,6 @@ import {
   moveFile,
   saveUploadedFile,
   isAllowedExtension,
-  sanitizeFolderName,
 } from "../utils/storage";
 
 export const fileRoutes = requireAuth(
@@ -23,8 +21,7 @@ export const fileRoutes = requireAuth(
   // GET /api/files — List files and folders
   .get("/", async ({ query }) => {
     const folder = (query?.folder as string) || "";
-    const files = await listFiles(folder);
-    const folders = await listFolders();
+    const [files, folders] = await Promise.all([listFiles(folder), listFolders()]);
     return { files, folders };
   }, {
     query: t.Optional(t.Object({
@@ -47,6 +44,10 @@ export const fileRoutes = requireAuth(
     const results: string[] = [];
 
     for (const f of files) {
+      if (!f || typeof f.name !== "string") {
+        set.status = 400;
+        return { error: "Invalid file payload" };
+      }
       if (!isAllowedExtension(f.name)) {
         set.status = 400;
         return {
