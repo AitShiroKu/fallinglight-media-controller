@@ -177,6 +177,7 @@
   "switcher_add_camera": "กล้อง",
   "switcher_add_mic": "ไมโครโฟน",
   "switcher_add_media": "สื่อ / รูปภาพ",
+  "switcher_add_image": "รูปภาพ / สไลด์",
   "switcher_no_sources": "ยังไม่มีแหล่งสัญญาณ — เลือกแชร์หน้าจอ กล้อง ไมค์ หรือสื่อด้านบน",
   "switcher_layout": "การจัดวาง",
   "switcher_layout_full": "เต็มจอ",
@@ -193,5 +194,10 @@
   "switcher_master_out": "เสียงหลักออกอากาศ",
   "switcher_no_audio_channels": "ยังไม่มีช่องเสียง (แชร์แท็บพร้อมเสียง, เพิ่มไมค์ หรือวิดีโอ)",
   "switcher_select_media": "เลือกไฟล์วิดีโอหรือรูปภาพที่อัปโหลดไว้",
-  "switcher_no_media_files": "ไม่พบไฟล์วิดีโอหรือรูปภาพในระบบ กรุณาอัปโหลดในแท็บไฟล์ก่อน"
+  "switcher_no_media_files": "ไม่พบไฟล์วิดีโอหรือรูปภาพในระบบ กรุณาอัปโหลดในแท็บไฟล์ก่อน",
+  "badge_image": "รูปภาพ",
+  "badge_video": "วิดีโอ",
+  "btn_preview_image": "ดูรูปภาพ",
+  "btn_add_to_switcher": "เพิ่มเป็นสไลด์ในสตูดิโอ",
+  "switcher_added_to_studio": "เพิ่มเข้าสตูดิโอแล้ว"
 }

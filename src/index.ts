@@ -151,6 +151,12 @@ const app = new Elysia()
         ".webm": "video/webm",
         ".mkv": "video/x-matroska",
         ".avi": "video/x-msvideo",
+        ".png": "image/png",
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".webp": "image/webp",
+        ".gif": "image/gif",
+        ".svg": "image/svg+xml",
       };
       const ext = decoded.slice(decoded.lastIndexOf(".")).toLowerCase();
       const contentType = file.type || mimeTypes[ext] || "application/octet-stream";

@@ -714,9 +714,13 @@ class SwitcherEngine {
       .split('/')
       .map((seg) => encodeURIComponent(seg))
       .join('/');
-    const mediaUrl = filePath.startsWith('/uploads/') || filePath.startsWith('http')
-      ? filePath
-      : `/uploads/${encodedPath}`;
+    const isDirectUrl =
+      filePath.startsWith('/uploads/') ||
+      filePath.startsWith('http://') ||
+      filePath.startsWith('https://') ||
+      filePath.startsWith('blob:') ||
+      filePath.startsWith('data:');
+    const mediaUrl = isDirectUrl ? filePath : `/uploads/${encodedPath}`;
 
     const id = this.generateId(isVideo ? 'vid' : 'img');
 
@@ -748,10 +752,17 @@ class SwitcherEngine {
       return { ...info };
     } else {
       const imageEl = new Image();
-      imageEl.crossOrigin = 'anonymous';
+      if (!mediaUrl.startsWith('blob:') && !mediaUrl.startsWith('data:')) {
+        imageEl.crossOrigin = 'anonymous';
+      }
       await new Promise<void>((resolve, reject) => {
         imageEl.onload = () => resolve();
-        imageEl.onerror = () => reject(new Error(`Failed to load image: ${name}`));
+        imageEl.onerror = () => {
+          if (mediaUrl.startsWith('blob:')) {
+            try { URL.revokeObjectURL(mediaUrl); } catch {}
+          }
+          reject(new Error(`Failed to load image: ${name}`));
+        };
         imageEl.src = mediaUrl;
       });
 
@@ -801,6 +812,18 @@ class SwitcherEngine {
         src.videoEl.srcObject = null;
         src.videoEl.removeAttribute('src');
         src.videoEl.load();
+      } catch {}
+    }
+    if (src.imageEl) {
+      try {
+        src.imageEl.onload = null;
+        src.imageEl.onerror = null;
+        src.imageEl.src = '';
+      } catch {}
+    }
+    if (src.info.mediaUrl?.startsWith('blob:')) {
+      try {
+        URL.revokeObjectURL(src.info.mediaUrl);
       } catch {}
     }
 

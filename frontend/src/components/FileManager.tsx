@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { useFileStore, FileItem, FolderItem } from '../stores/useFileStore';
 import { usePlaylistStore } from '../stores/usePlaylistStore';
 import { usePlayerStore } from '../stores/usePlayerStore';
+import { useSwitcherStore } from '../stores/useSwitcherStore';
 import { audioEngine } from '../services/audio-engine';
 import { useI18n } from '../services/i18n';
 import CreateFolderModal from './CreateFolderModal';
@@ -23,12 +24,22 @@ import {
   ChevronDown,
   Music,
   Video as VideoIcon,
+  Image as ImageIcon,
+  Eye,
+  Tv,
+  Check,
   GripVertical,
   RefreshCw,
   X,
   Download,
   Sparkles,
 } from 'lucide-react';
+
+const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg']);
+
+function isImageFileItem(file: FileItem): boolean {
+  return Boolean(file.isImage) || IMAGE_EXTENSIONS.has((file.extension || '').toLowerCase());
+}
 
 interface FileManagerProps {
   onNavigateToPlayer?: () => void;
@@ -58,6 +69,7 @@ export default function FileManager({ onNavigateToPlayer }: FileManagerProps = {
   const addTrack = usePlaylistStore((s) => s.addTrack);
   const playFolder = usePlaylistStore((s) => s.playFolder);
   const playFile = usePlaylistStore((s) => s.playFile);
+  const addMediaSource = useSwitcherStore((s) => s.addMediaSource);
 
   // Fine-grained selectors so currentTime ticks do not re-render the file table
   const currentTrack = usePlayerStore((s) => s.currentTrack);
@@ -68,6 +80,8 @@ export default function FileManager({ onNavigateToPlayer }: FileManagerProps = {
   // Modals
   const [isCreateFolderOpen, setIsCreateFolderOpen] = useState(false);
   const [movingFilePath, setMovingFilePath] = useState<string | null>(null);
+  const [previewImage, setPreviewImage] = useState<FileItem | null>(null);
+  const [addedSlidePath, setAddedSlidePath] = useState<string | null>(null);
 
   // Responsive Panels State
   const [isFoldersCollapsed, setIsFoldersCollapsed] = useState(false);
@@ -141,9 +155,23 @@ export default function FileManager({ onNavigateToPlayer }: FileManagerProps = {
   };
 
   const handleQuickPlay = async (file: FileItem) => {
+    if (isImageFileItem(file)) {
+      setPreviewImage(file);
+      return;
+    }
     // Synchronously unlock AudioContext within the user gesture event
     audioEngine.resumeContext();
     await playFile(file.path);
+  };
+
+  const handleAddImageToSwitcher = async (file: FileItem) => {
+    const ok = await addMediaSource(file.path, file.name, false);
+    if (ok) {
+      setAddedSlidePath(file.path);
+      setTimeout(() => {
+        setAddedSlidePath((prev) => (prev === file.path ? null : prev));
+      }, 2000);
+    }
   };
 
   const handlePlayFolder = async (folderPath: string) => {
@@ -217,6 +245,67 @@ export default function FileManager({ onNavigateToPlayer }: FileManagerProps = {
         onClose={() => setMovingFilePath(null)}
       />
 
+      {/* Image Preview Modal */}
+      {previewImage && (
+        <div
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setPreviewImage(null)}
+        >
+          <div
+            className="bg-dark-800 border border-dark-500 rounded-2xl max-w-3xl w-full max-h-[85vh] flex flex-col overflow-hidden shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 border-b border-dark-600 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <ImageIcon className="w-4 h-4 text-pink-400 shrink-0" />
+                <span className="text-sm font-bold text-white truncate">{previewImage.name}</span>
+                <span className="text-[10px] font-mono text-muted shrink-0">
+                  {previewImage.sizeFormatted}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  onClick={() => handleAddImageToSwitcher(previewImage)}
+                  className="px-2.5 py-1.5 rounded-xl bg-pink-500/20 hover:bg-pink-500/30 border border-pink-500/40 text-pink-300 text-xs font-semibold flex items-center gap-1.5 transition"
+                >
+                  {addedSlidePath === previewImage.path ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-400" />
+                  ) : (
+                    <Tv className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    {addedSlidePath === previewImage.path
+                      ? t('switcher_added_to_studio')
+                      : t('btn_add_to_switcher')}
+                  </span>
+                </button>
+                <a
+                  href={`/uploads/${previewImage.path.split('/').map(encodeURIComponent).join('/')}`}
+                  download={previewImage.name}
+                  className="p-1.5 rounded-xl bg-dark-700 hover:bg-sky-500/20 text-muted hover:text-sky-400 transition"
+                  title={t('btn_download_file') || 'Download File'}
+                >
+                  <Download className="w-4 h-4" />
+                </a>
+                <button
+                  onClick={() => setPreviewImage(null)}
+                  className="p-1.5 rounded-xl hover:bg-dark-700 text-muted hover:text-white transition"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+            <div className="p-4 flex items-center justify-center bg-dark-950/90 overflow-auto flex-1">
+              <img
+                src={`/uploads/${previewImage.path.split('/').map(encodeURIComponent).join('/')}`}
+                alt={previewImage.name}
+                className="max-w-full max-h-[68vh] object-contain rounded-lg"
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Hidden File Input */}
       <input
         type="file"
@@ -224,7 +313,7 @@ export default function FileManager({ onNavigateToPlayer }: FileManagerProps = {
         onChange={handleFileInputChange}
         multiple
         className="hidden"
-        accept="audio/*,video/*,.mp3,.mp4,.wav,.flac,.ogg,.m4a,.aac,.wma,.avi,.mkv,.webm"
+        accept="audio/*,video/*,image/png,image/jpeg,image/webp,image/gif,image/svg+xml,.mp3,.mp4,.wav,.flac,.ogg,.m4a,.aac,.wma,.avi,.mkv,.webm,.png,.jpg,.jpeg,.webp,.gif,.svg"
       />
 
       {/* Top Header & Breadcrumbs Toolbar — Single Consolidated Responsive Bar */}
@@ -602,7 +691,8 @@ export default function FileManager({ onNavigateToPlayer }: FileManagerProps = {
                 </thead>
                 <tbody className="divide-y divide-dark-600/30">
                   {displayedFiles.map((file) => {
-                    const isCurrentTrack = currentTrack && (
+                    const isImage = isImageFileItem(file);
+                    const isCurrentTrack = !isImage && currentTrack && (
                       currentTrack.title === file.name ||
                       currentTrack.url.endsWith('/' + encodeURIComponent(file.name)) ||
                       currentTrack.url.endsWith('/' + file.path.split('/').map(encodeURIComponent).join('/'))
@@ -639,7 +729,7 @@ export default function FileManager({ onNavigateToPlayer }: FileManagerProps = {
                         <td
                           className="py-2 px-2.5 cursor-pointer"
                           onClick={() => handleQuickPlay(file)}
-                          title="Click to play"
+                          title={isImage ? t('btn_preview_image') : 'Click to play'}
                         >
                           <div className="flex items-center gap-2 truncate">
                             {isCurrentTrack && isPlaying ? (
@@ -648,6 +738,8 @@ export default function FileManager({ onNavigateToPlayer }: FileManagerProps = {
                                 <span className="w-1 h-4 bg-accent animate-bounce rounded-full" />
                                 <span className="w-1 h-2 bg-accent animate-pulse rounded-full" />
                               </div>
+                            ) : isImage ? (
+                              <ImageIcon className="w-3.5 h-3.5 text-pink-400 shrink-0" />
                             ) : file.isVideo ? (
                               <VideoIcon className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
                             ) : (
@@ -658,6 +750,11 @@ export default function FileManager({ onNavigateToPlayer }: FileManagerProps = {
                             }`}>
                               {file.name}
                             </span>
+                            {isImage && (
+                              <span className="text-[9px] font-mono font-bold uppercase px-1.5 py-0.5 rounded bg-pink-500/15 text-pink-300 border border-pink-500/30 shrink-0">
+                                {t('badge_image')}
+                              </span>
+                            )}
                           </div>
                         </td>
 
@@ -680,46 +777,90 @@ export default function FileManager({ onNavigateToPlayer }: FileManagerProps = {
                           {file.modifiedAt ? new Date(file.modifiedAt).toLocaleDateString() : '—'}
                         </td>
 
-                        {/* Actions: Add to Playlist / Play / Download / Move / Delete */}
+                        {/* Actions: Add to Playlist / Play (or Preview / Add to Switcher for images) / Download / Move / Delete */}
                         <td className="py-2 px-2 text-center" onClick={(e) => e.stopPropagation()}>
                           <div className="flex items-center justify-center gap-1">
-                            {/* Add to Playlist */}
-                            <button
-                              onMouseDown={(e) => e.stopPropagation()}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                addTrack(file.path, 1, true);
-                              }}
-                              className="touch-btn w-7 h-7 rounded-lg bg-dark-700 hover:bg-accent/20 text-accent flex items-center justify-center transition active:scale-95"
-                              title={t('btn_add_file')}
-                            >
-                              <Plus className="w-3 h-3" />
-                            </button>
+                            {isImage ? (
+                              <>
+                                {/* Preview Image */}
+                                <button
+                                  onMouseDown={(e) => e.stopPropagation()}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setPreviewImage(file);
+                                  }}
+                                  className="touch-btn w-7 h-7 rounded-lg bg-dark-700 hover:bg-pink-500/20 text-pink-400 flex items-center justify-center transition active:scale-95"
+                                  title={t('btn_preview_image')}
+                                >
+                                  <Eye className="w-3 h-3" />
+                                </button>
 
-                            {/* Quick Play */}
-                            <button
-                              onMouseDown={(e) => e.stopPropagation()}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                if (isCurrentTrack && isPlaying) {
-                                  togglePlay();
-                                } else {
-                                  handleQuickPlay(file);
-                                }
-                              }}
-                              className={`touch-btn w-7 h-7 rounded-lg flex items-center justify-center transition active:scale-95 ${
-                                isCurrentTrack && isPlaying
-                                  ? 'bg-emerald-500 text-dark-950 font-bold shadow-lg shadow-emerald-500/30'
-                                  : 'bg-dark-700 hover:bg-emerald-500/20 text-emerald-400'
-                              }`}
-                              title={isCurrentTrack && isPlaying ? "Pause" : "Play Now"}
-                            >
-                              {isCurrentTrack && isPlaying ? (
-                                <Pause className="w-3 h-3 fill-current" />
-                              ) : (
-                                <Play className="w-3 h-3 fill-current translate-x-0.5" />
-                              )}
-                            </button>
+                                {/* Add as Studio Switcher Slide */}
+                                <button
+                                  onMouseDown={(e) => e.stopPropagation()}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleAddImageToSwitcher(file);
+                                  }}
+                                  className={`touch-btn w-7 h-7 rounded-lg flex items-center justify-center transition active:scale-95 ${
+                                    addedSlidePath === file.path
+                                      ? 'bg-emerald-500 text-dark-950 font-bold'
+                                      : 'bg-dark-700 hover:bg-accent/20 text-accent'
+                                  }`}
+                                  title={
+                                    addedSlidePath === file.path
+                                      ? t('switcher_added_to_studio')
+                                      : t('btn_add_to_switcher')
+                                  }
+                                >
+                                  {addedSlidePath === file.path ? (
+                                    <Check className="w-3 h-3" />
+                                  ) : (
+                                    <Tv className="w-3 h-3" />
+                                  )}
+                                </button>
+                              </>
+                            ) : (
+                              <>
+                                {/* Add to Playlist */}
+                                <button
+                                  onMouseDown={(e) => e.stopPropagation()}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    addTrack(file.path, 1, true);
+                                  }}
+                                  className="touch-btn w-7 h-7 rounded-lg bg-dark-700 hover:bg-accent/20 text-accent flex items-center justify-center transition active:scale-95"
+                                  title={t('btn_add_file')}
+                                >
+                                  <Plus className="w-3 h-3" />
+                                </button>
+
+                                {/* Quick Play */}
+                                <button
+                                  onMouseDown={(e) => e.stopPropagation()}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    if (isCurrentTrack && isPlaying) {
+                                      togglePlay();
+                                    } else {
+                                      handleQuickPlay(file);
+                                    }
+                                  }}
+                                  className={`touch-btn w-7 h-7 rounded-lg flex items-center justify-center transition active:scale-95 ${
+                                    isCurrentTrack && isPlaying
+                                      ? 'bg-emerald-500 text-dark-950 font-bold shadow-lg shadow-emerald-500/30'
+                                      : 'bg-dark-700 hover:bg-emerald-500/20 text-emerald-400'
+                                  }`}
+                                  title={isCurrentTrack && isPlaying ? "Pause" : "Play Now"}
+                                >
+                                  {isCurrentTrack && isPlaying ? (
+                                    <Pause className="w-3 h-3 fill-current" />
+                                  ) : (
+                                    <Play className="w-3 h-3 fill-current translate-x-0.5" />
+                                  )}
+                                </button>
+                              </>
+                            )}
 
                             {/* Download File */}
                             <a

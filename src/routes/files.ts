@@ -51,7 +51,7 @@ export const fileRoutes = requireAuth(
       if (!isAllowedExtension(f.name)) {
         set.status = 400;
         return {
-          error: `File type not allowed: ${f.name}. Supported: mp3, mp4, wav, flac, ogg, m4a, aac, wma, avi, mkv, webm`,
+          error: `File type not allowed: ${f.name}. Supported: mp3, mp4, wav, flac, ogg, m4a, aac, wma, avi, mkv, webm, png, jpg, jpeg, webp, gif, svg`,
         };
       }
 

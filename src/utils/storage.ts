@@ -42,14 +42,23 @@ const DEFAULT_SETTINGS: AppSettings = {
 const ALLOWED_EXTENSIONS = new Set([
   ".mp3", ".mp4", ".wav", ".flac", ".ogg", ".m4a", ".aac", ".wma",
   ".avi", ".mkv", ".webm",
+  ".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg",
 ]);
 
 const VIDEO_EXTENSIONS = new Set([
   ".mp4", ".webm", ".mkv", ".avi",
 ]);
 
+export const IMAGE_EXTENSIONS = new Set([
+  ".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg",
+]);
+
 export function isVideoFile(filename: string): boolean {
   return VIDEO_EXTENSIONS.has(extname(filename).toLowerCase());
+}
+
+export function isImageFile(filename: string): boolean {
+  return IMAGE_EXTENSIONS.has(extname(filename).toLowerCase());
 }
 
 export const isVideoPath = isVideoFile;
@@ -113,6 +122,7 @@ export interface FileInfo {
   sizeFormatted: string;
   extension: string;
   isVideo: boolean;
+  isImage: boolean;
   modifiedAt: string;
 }
 
@@ -155,6 +165,7 @@ export async function listFiles(targetFolder: string = ""): Promise<FileInfo[]> 
               sizeFormatted: formatBytes(info.size),
               extension: ext,
               isVideo: VIDEO_EXTENSIONS.has(ext),
+              isImage: IMAGE_EXTENSIONS.has(ext),
               modifiedAt: info.mtime.toISOString(),
             });
           }

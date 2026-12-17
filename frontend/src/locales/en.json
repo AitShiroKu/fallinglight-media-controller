@@ -177,6 +177,7 @@
   "switcher_add_camera": "Camera",
   "switcher_add_mic": "Microphone",
   "switcher_add_media": "Media / Image",
+  "switcher_add_image": "Image / Slide",
   "switcher_no_sources": "No active sources — capture screen, camera, mic, or media above",
   "switcher_layout": "Layout",
   "switcher_layout_full": "Full",
@@ -193,5 +194,10 @@
   "switcher_master_out": "Master Output",
   "switcher_no_audio_channels": "No audio sources yet (share a tab with audio, add mic, or add video)",
   "switcher_select_media": "Select Uploaded Video or Image",
-  "switcher_no_media_files": "No video or image files found in Media Files. Upload one in the Files tab first."
+  "switcher_no_media_files": "No video or image files found in Media Files. Upload one in the Files tab first.",
+  "badge_image": "Image",
+  "badge_video": "Video",
+  "btn_preview_image": "Preview Image",
+  "btn_add_to_switcher": "Add as Studio Slide",
+  "switcher_added_to_studio": "Added to Studio"
 }

@@ -12,6 +12,7 @@ import {
   sanitizeFolderName,
   isAllowedExtension,
   isVideoFile,
+  isImageFile,
   isWithinUploadsDir,
   listFolders,
   listFiles,
@@ -57,6 +58,12 @@ describe("Storage Utilities", () => {
     expect(isAllowedExtension("test.flac")).toBe(true);
     expect(isAllowedExtension("test.mp4")).toBe(true);
     expect(isAllowedExtension("test.webm")).toBe(true);
+    expect(isAllowedExtension("slide.png")).toBe(true);
+    expect(isAllowedExtension("photo.jpg")).toBe(true);
+    expect(isAllowedExtension("photo.jpeg")).toBe(true);
+    expect(isAllowedExtension("banner.webp")).toBe(true);
+    expect(isAllowedExtension("anim.gif")).toBe(true);
+    expect(isAllowedExtension("logo.svg")).toBe(true);
     expect(isAllowedExtension("test.exe")).toBe(false);
     expect(isAllowedExtension("test.php")).toBe(false);
     expect(isAllowedExtension("test.js")).toBe(false);
@@ -70,6 +77,19 @@ describe("Storage Utilities", () => {
     expect(isVideoFile("song.mp3")).toBe(false);
     expect(isVideoFile("bell.wav")).toBe(false);
     expect(isVideoFile("audio.flac")).toBe(false);
+    expect(isVideoFile("slide.png")).toBe(false);
+  });
+
+  it("identifies image media files correctly", () => {
+    expect(isImageFile("slide.png")).toBe(true);
+    expect(isImageFile("photo.jpg")).toBe(true);
+    expect(isImageFile("photo.JPEG")).toBe(true);
+    expect(isImageFile("banner.webp")).toBe(true);
+    expect(isImageFile("anim.gif")).toBe(true);
+    expect(isImageFile("logo.svg")).toBe(true);
+    expect(isImageFile("video.mp4")).toBe(false);
+    expect(isImageFile("song.mp3")).toBe(false);
+    expect(isImageFile("notes.txt")).toBe(false);
   });
 });
 
@@ -295,6 +315,47 @@ describe("Folder Management API", () => {
       body: JSON.stringify({ filename: "nonexistent.mp3", targetFolder: "" }),
     }));
     expect(res.status).toBe(400);
+  });
+
+  it("uploads, lists with isImage=true, and deletes a .png image file", async () => {
+    const filename = `test-slide-${Date.now()}.png`;
+    // Minimal valid 1x1 PNG bytes
+    const pngBytes = new Uint8Array([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+      0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+      0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+      0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89,
+    ]);
+    const formData = new FormData();
+    formData.append("file", new File([pngBytes], filename, { type: "image/png" }));
+
+    try {
+      const uploadRes = await app.handle(new Request("http://localhost/api/files/upload", {
+        method: "POST",
+        headers: { Cookie: sessionCookie },
+        body: formData,
+      }));
+      expect(uploadRes.status).toBe(200);
+      const uploadData = await uploadRes.json();
+      expect(uploadData.success).toBe(true);
+      expect(uploadData.files).toContain(filename);
+
+      const listRes = await app.handle(new Request("http://localhost/api/files", {
+        headers: { Cookie: sessionCookie },
+      }));
+      expect(listRes.status).toBe(200);
+      const listData = await listRes.json();
+      const uploaded = listData.files.find((f: any) => f.name === filename);
+      expect(uploaded).toBeDefined();
+      expect(uploaded.isImage).toBe(true);
+      expect(uploaded.isVideo).toBe(false);
+      expect(uploaded.extension).toBe(".png");
+    } finally {
+      await app.handle(new Request(`http://localhost/api/files/${encodeURIComponent(filename)}`, {
+        method: "DELETE",
+        headers: { Cookie: sessionCookie },
+      }));
+    }
   });
 });
 

@@ -41,8 +41,8 @@ import {
   Sparkles,
 } from 'lucide-react';
 
-const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.svg']);
-const VIDEO_EXTENSIONS = new Set(['.mp4', '.webm', '.mov', '.mkv', '.m4v', '.ogv']);
+const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg']);
+const VIDEO_EXTENSIONS = new Set(['.mp4', '.webm', '.mov', '.mkv', '.avi', '.m4v', '.ogv']);
 
 const ACCENT_COLORS = ['#6366f1', '#ec4899', '#10b981', '#f59e0b', '#0ea5e9', '#ef4444'];
 
@@ -115,6 +115,7 @@ export default function SwitcherDeck() {
 
   const programCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const localImageInputRef = useRef<HTMLInputElement | null>(null);
 
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [copiedUrl, setCopiedUrl] = useState<string | null>(null);
@@ -155,7 +156,7 @@ export default function SwitcherDeck() {
 
   const visualMediaFiles = files.filter((f) => {
     const ext = (f.extension || '').toLowerCase();
-    return f.isVideo || VIDEO_EXTENSIONS.has(ext) || IMAGE_EXTENSIONS.has(ext);
+    return f.isVideo || f.isImage || VIDEO_EXTENSIONS.has(ext) || IMAGE_EXTENSIONS.has(ext);
   });
 
   const handleCopyUrl = async (path: string) => {
@@ -197,10 +198,29 @@ export default function SwitcherDeck() {
     setShowMediaModal(true);
   };
 
-  const handleSelectMediaFile = async (filePath: string, name: string, ext: string, isVideoFlag: boolean) => {
-    const isVid = isVideoFlag || VIDEO_EXTENSIONS.has(ext.toLowerCase());
+  const handleSelectMediaFile = async (
+    filePath: string,
+    name: string,
+    ext: string,
+    isVideoFlag: boolean,
+    isImageFlag?: boolean
+  ) => {
+    const lowerExt = (ext || '').toLowerCase();
+    const isImg = Boolean(isImageFlag) || IMAGE_EXTENSIONS.has(lowerExt);
+    const isVid = !isImg && (isVideoFlag || VIDEO_EXTENSIONS.has(lowerExt));
     await addMediaSource(filePath, name, isVid);
     setShowMediaModal(false);
+  };
+
+  const handleLocalImageSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const selectedFiles = e.target.files;
+    if (!selectedFiles || selectedFiles.length === 0) return;
+    for (let i = 0; i < selectedFiles.length; i++) {
+      const file = selectedFiles[i];
+      const objectUrl = URL.createObjectURL(file);
+      await addMediaSource(objectUrl, file.name, false);
+    }
+    e.target.value = '';
   };
 
   return (
@@ -575,6 +595,16 @@ export default function SwitcherDeck() {
             <span className="text-[10px] font-mono text-muted">{sources.length} active</span>
           </div>
 
+          {/* Hidden Local Image / Slide Input */}
+          <input
+            ref={localImageInputRef}
+            type="file"
+            accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml,.png,.jpg,.jpeg,.webp,.gif,.svg"
+            multiple
+            onChange={handleLocalImageSelect}
+            className="hidden"
+          />
+
           {/* Add Source Buttons */}
           <div className="grid grid-cols-2 gap-1.5">
             <button
@@ -604,6 +634,13 @@ export default function SwitcherDeck() {
             >
               <Film className="w-3.5 h-3.5 text-sky-400" />
               <span className="truncate">{t('switcher_add_media')}</span>
+            </button>
+            <button
+              onClick={() => localImageInputRef.current?.click()}
+              className="col-span-2 px-2 py-1.5 rounded-xl bg-pink-500/15 hover:bg-pink-500/25 border border-pink-500/40 text-pink-200 text-[11px] font-semibold transition flex items-center justify-center gap-1.5"
+            >
+              <ImageIcon className="w-3.5 h-3.5 text-pink-400" />
+              <span className="truncate">{t('switcher_add_image')}</span>
             </button>
           </div>
 
@@ -989,11 +1026,15 @@ export default function SwitcherDeck() {
                 </div>
               ) : (
                 visualMediaFiles.map((file) => {
-                  const isVid = file.isVideo || VIDEO_EXTENSIONS.has((file.extension || '').toLowerCase());
+                  const lowerExt = (file.extension || '').toLowerCase();
+                  const isImg = Boolean(file.isImage) || IMAGE_EXTENSIONS.has(lowerExt);
+                  const isVid = !isImg && (file.isVideo || VIDEO_EXTENSIONS.has(lowerExt));
                   return (
                     <button
                       key={file.path}
-                      onClick={() => handleSelectMediaFile(file.path, file.name, file.extension, file.isVideo)}
+                      onClick={() =>
+                        handleSelectMediaFile(file.path, file.name, file.extension, file.isVideo, file.isImage)
+                      }
                       className="w-full text-left px-3 py-2.5 rounded-xl bg-dark-900/70 hover:bg-dark-700 border border-dark-600/60 flex items-center justify-between gap-2 transition"
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
@@ -1003,8 +1044,19 @@ export default function SwitcherDeck() {
                           <ImageIcon className="w-4 h-4 text-pink-400 shrink-0" />
                         )}
                         <div className="min-w-0">
-                          <div className="text-xs font-semibold text-gray-100 truncate">
-                            {file.name}
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="text-xs font-semibold text-gray-100 truncate">
+                              {file.name}
+                            </span>
+                            <span
+                              className={`text-[9px] font-mono font-bold uppercase px-1.5 py-0.5 rounded shrink-0 ${
+                                isVid
+                                  ? 'bg-sky-500/20 text-sky-300 border border-sky-500/30'
+                                  : 'bg-pink-500/20 text-pink-300 border border-pink-500/30'
+                              }`}
+                            >
+                              {isVid ? t('badge_video') : t('badge_image')}
+                            </span>
                           </div>
                           <div className="text-[10px] text-muted font-mono">
                             {file.sizeFormatted} • {file.extension}
