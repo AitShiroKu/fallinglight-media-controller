@@ -12,6 +12,7 @@ import { schedulerRoutes } from "./routes/scheduler";
 import { settingsRoutes } from "./routes/settings";
 import { youtubeRoutes } from "./routes/youtube";
 import { streamingRoutes } from "./routes/streaming";
+import { switcherRoutes } from "./routes/switcher";
 import { startSchedulerDaemon } from "./services/scheduler-daemon";
 import { initStorage, UPLOADS_DIR } from "./utils/storage";
 import { join, resolve } from "node:path";
@@ -104,6 +105,17 @@ const app = new Elysia()
       },
     });
   })
+  .get("/switcher", async () => {
+    const filePath = hasDist ? join(DIST_DIR, "index.html") : join(PUBLIC_DIR, "index.html");
+    return new Response(Bun.file(filePath), {
+      headers: {
+        "content-type": "text/html; charset=utf-8",
+        "cache-control": "no-cache, no-store, must-revalidate",
+        "pragma": "no-cache",
+        "expires": "0",
+      },
+    });
+  })
 
   // Serve uploaded media files from uploads/ with Unicode, nested folders & Range support
   .get("/uploads/*", async ({ params, set }) => {
@@ -182,6 +194,7 @@ const app = new Elysia()
   .use(settingsRoutes)
   .use(youtubeRoutes)
   .use(streamingRoutes)
+  .use(switcherRoutes)
 
   // Health check
   .get("/api/health", () => ({ status: "ok", time: new Date().toISOString() }));
