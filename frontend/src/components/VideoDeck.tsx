@@ -3,7 +3,7 @@ import { audioEngine } from '../services/audio-engine';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { Maximize, Minimize, PictureInPicture, Video as VideoIcon, Film } from 'lucide-react';
 
-export default function VideoDeck() {
+function VideoDeck() {
   const videoRef = useRef<HTMLVideoElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const currentTrack = usePlayerStore((s) => s.currentTrack);
@@ -14,7 +14,7 @@ export default function VideoDeck() {
   const [videoDimensions, setVideoDimensions] = useState<{ width: number; height: number } | null>(null);
 
   // Overlay visibility state & auto-hide timer
-  const [isHovered, setIsHovered] = useState(false);
+  const isHoveredRef = useRef(false);
   const [isControlsVisible, setIsControlsVisible] = useState(true);
   const hideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -32,17 +32,17 @@ export default function VideoDeck() {
   };
 
   const handleMouseEnter = () => {
-    setIsHovered(true);
+    isHoveredRef.current = true;
     resetHideTimer();
   };
 
   const handleMouseMove = () => {
-    setIsHovered(true);
+    isHoveredRef.current = true;
     resetHideTimer();
   };
 
   const handleMouseLeave = () => {
-    setIsHovered(false);
+    isHoveredRef.current = false;
     if (hideTimerRef.current) {
       clearTimeout(hideTimerRef.current);
       hideTimerRef.current = null;
@@ -53,7 +53,7 @@ export default function VideoDeck() {
   };
 
   const handleFocus = () => {
-    setIsHovered(true);
+    isHoveredRef.current = true;
     resetHideTimer();
   };
 
@@ -61,7 +61,7 @@ export default function VideoDeck() {
     if (containerRef.current && containerRef.current.contains(e.relatedTarget as Node)) {
       return;
     }
-    setIsHovered(false);
+    isHoveredRef.current = false;
     if (hideTimerRef.current) {
       clearTimeout(hideTimerRef.current);
       hideTimerRef.current = null;
@@ -79,7 +79,7 @@ export default function VideoDeck() {
         clearTimeout(hideTimerRef.current);
         hideTimerRef.current = null;
       }
-    } else if (isHovered) {
+    } else if (isHoveredRef.current) {
       resetHideTimer();
     } else {
       setIsControlsVisible(false);
@@ -87,10 +87,17 @@ export default function VideoDeck() {
   }, [isPlaying]);
 
   useEffect(() => {
-    if (videoRef.current) {
-      audioEngine.setVideoElement(videoRef.current);
+    const video = videoRef.current;
+    if (video) {
+      audioEngine.setVideoElement(video);
     }
+    const handleEnterPiP = () => setIsPip(true);
+    const handleLeavePiP = () => setIsPip(false);
+    video?.addEventListener('enterpictureinpicture', handleEnterPiP);
+    video?.addEventListener('leavepictureinpicture', handleLeavePiP);
     return () => {
+      video?.removeEventListener('enterpictureinpicture', handleEnterPiP);
+      video?.removeEventListener('leavepictureinpicture', handleLeavePiP);
       audioEngine.setVideoElement(null);
       if (hideTimerRef.current) clearTimeout(hideTimerRef.current);
     };
@@ -290,3 +297,5 @@ export default function VideoDeck() {
     </div>
   );
 }
+
+export default React.memo(VideoDeck);

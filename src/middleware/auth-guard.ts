@@ -5,18 +5,38 @@
  * Validates on every protected API request.
  */
 import { Elysia } from "elysia";
+import { timingSafeEqual, createHash } from "node:crypto";
 
 /** Session secret from env or default */
 const SESSION_SECRET = process.env.SESSION_SECRET ?? "fallinglight-session-2468";
+const encoder = new TextEncoder();
+
+/** Cached HMAC CryptoKey (imported once instead of per-request) */
+let cachedHmacKey: Promise<CryptoKey> | null = null;
+function getHmacKey(): Promise<CryptoKey> {
+  if (!cachedHmacKey) {
+    cachedHmacKey = crypto.subtle.importKey(
+      "raw",
+      encoder.encode(SESSION_SECRET),
+      { name: "HMAC", hash: "SHA-256" },
+      false,
+      ["sign"]
+    );
+  }
+  return cachedHmacKey;
+}
+
+/** Constant-time string comparison (hashes both inputs to fixed 32-byte digests) */
+export function safeEqual(a: string, b: string): boolean {
+  const hashA = createHash("sha256").update(a).digest();
+  const hashB = createHash("sha256").update(b).digest();
+  return timingSafeEqual(hashA, hashB);
+}
 
 /** Generate a session token with proper cryptographic signing */
 export async function createSessionToken(): Promise<string> {
   const payload = `admin:${Date.now()}`;
-  const encoder = new TextEncoder();
-  const keyData = encoder.encode(SESSION_SECRET);
-  const cryptoKey = await crypto.subtle.importKey(
-    "raw", keyData, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]
-  );
+  const cryptoKey = await getHmacKey();
   const sig = await crypto.subtle.sign(
     "HMAC", cryptoKey, encoder.encode(payload)
   );
@@ -33,20 +53,16 @@ export async function isValidToken(token: unknown): Promise<boolean> {
   const timestamp = parseInt(parts[1], 10);
   if (isNaN(timestamp) || timestamp <= 0) return false;
   // Persistent login: no timeout / expiration check
-  // Verify HMAC signature
+  // Verify HMAC signature in constant time
   const payload = parts.slice(0, 2).join(":");
   const sigPart = parts.slice(2).join(":");
-  const encoder = new TextEncoder();
-  const keyData = encoder.encode(SESSION_SECRET);
-  const cryptoKey = await crypto.subtle.importKey(
-    "raw", keyData, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]
-  );
+  const cryptoKey = await getHmacKey();
   const sig = await crypto.subtle.sign(
     "HMAC", cryptoKey, encoder.encode(payload)
   );
   const expectedSig = Array.from(new Uint8Array(sig))
     .map(b => b.toString(16).padStart(2, "0")).join("").slice(0, 32);
-  return sigPart === expectedSig;
+  return safeEqual(sigPart, expectedSig);
 }
 
 /** Auth guard plugin — derive `isAuthenticated` on every request */

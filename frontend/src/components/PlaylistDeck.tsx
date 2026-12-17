@@ -16,9 +16,20 @@ import {
 } from 'lucide-react';
 
 export default function PlaylistDeck() {
-  const { items, currentIndex, clearAll, removeTrack, moveTrack, setLoop, toggleAutoNext, playIndex } =
-    usePlaylistStore();
-  const { isPlaying, isPaused, togglePlay, pause, resume } = usePlayerStore();
+  const items = usePlaylistStore((s) => s.items);
+  const currentIndex = usePlaylistStore((s) => s.currentIndex);
+  const clearAll = usePlaylistStore((s) => s.clearAll);
+  const removeTrack = usePlaylistStore((s) => s.removeTrack);
+  const moveTrack = usePlaylistStore((s) => s.moveTrack);
+  const setLoop = usePlaylistStore((s) => s.setLoop);
+  const toggleAutoNext = usePlaylistStore((s) => s.toggleAutoNext);
+  const playIndex = usePlaylistStore((s) => s.playIndex);
+
+  // Fine-grained selectors so currentTime ticks do not re-render the playlist table
+  const isPlaying = usePlayerStore((s) => s.isPlaying);
+  const isPaused = usePlayerStore((s) => s.isPaused);
+  const pause = usePlayerStore((s) => s.pause);
+  const resume = usePlayerStore((s) => s.resume);
   const { t } = useI18n();
 
   const dragItem = useRef<number | null>(null);

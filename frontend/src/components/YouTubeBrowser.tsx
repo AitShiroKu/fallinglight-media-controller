@@ -32,7 +32,9 @@ function formatDuration(sec: number | null): string {
 }
 
 export default function YouTubeBrowser() {
-  const { folders, currentFolder, loadFiles } = useFileStore();
+  const folders = useFileStore((s) => s.folders);
+  const currentFolder = useFileStore((s) => s.currentFolder);
+  const loadFiles = useFileStore((s) => s.loadFiles);
   const { t } = useI18n();
 
   const [query, setQuery] = useState('');
@@ -82,17 +84,29 @@ export default function YouTubeBrowser() {
       });
       const data = await res.json();
       if (!res.ok || !data.jobId) throw new Error(data.error || t('youtube_error'));
+      if (timers.current[key]) {
+        clearInterval(timers.current[key]);
+        delete timers.current[key];
+      }
       timers.current[key] = setInterval(async () => {
         try {
           const p = await fetch(`/api/youtube/progress/${data.jobId}`);
+          if (p.status === 404) {
+            clearInterval(timers.current[key]);
+            delete timers.current[key];
+            updateItem(key, { status: 'error', error: 'Download job expired' });
+            return;
+          }
           if (!p.ok) return;
           const job = await p.json();
           if (job.status === 'success') {
             clearInterval(timers.current[key]);
+            delete timers.current[key];
             updateItem(key, { status: 'success', progress: 100 });
             loadFiles(folder);
           } else if (job.status === 'error') {
             clearInterval(timers.current[key]);
+            delete timers.current[key];
             updateItem(key, { status: 'error', error: job.error });
           } else {
             updateItem(key, { progress: Math.round(job.progress ?? 0) });

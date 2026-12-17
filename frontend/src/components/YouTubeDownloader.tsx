@@ -13,7 +13,9 @@ import {
 } from 'lucide-react';
 
 export default function YouTubeDownloader() {
-  const { folders, currentFolder, loadFiles } = useFileStore();
+  const folders = useFileStore((s) => s.folders);
+  const currentFolder = useFileStore((s) => s.currentFolder);
+  const loadFiles = useFileStore((s) => s.loadFiles);
   const { t } = useI18n();
 
   const [url, setUrl] = useState('');
@@ -25,17 +27,19 @@ export default function YouTubeDownloader() {
   const [errorMessage, setErrorMessage] = useState('');
   const [successMessage, setSuccessMessage] = useState('');
 
-  const pollTimerRef = useRef<any>(null);
+  const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const successTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Sync targetFolder with currentFolder when currentFolder changes
   useEffect(() => {
     setTargetFolder(currentFolder);
   }, [currentFolder]);
 
-  // Clean up timer on unmount
+  // Clean up timers on unmount
   useEffect(() => {
     return () => {
       if (pollTimerRef.current) clearInterval(pollTimerRef.current);
+      if (successTimerRef.current) clearTimeout(successTimerRef.current);
     };
   }, []);
 
@@ -74,9 +78,20 @@ export default function YouTubeDownloader() {
       const jobId = data.jobId;
 
       // Poll progress
+      if (pollTimerRef.current) {
+        clearInterval(pollTimerRef.current);
+      }
       pollTimerRef.current = setInterval(async () => {
         try {
           const pollRes = await fetch(`/api/youtube/progress/${jobId}`);
+          if (pollRes.status === 404) {
+            if (pollTimerRef.current) clearInterval(pollTimerRef.current);
+            pollTimerRef.current = null;
+            setIsDownloading(false);
+            setErrorMessage('Download job expired');
+            setStatusMessage('');
+            return;
+          }
           if (!pollRes.ok) return;
           const pollData = await pollRes.json();
 
@@ -85,16 +100,22 @@ export default function YouTubeDownloader() {
           }
 
           if (pollData.status === 'success') {
-            clearInterval(pollTimerRef.current);
+            if (pollTimerRef.current) clearInterval(pollTimerRef.current);
+            pollTimerRef.current = null;
             setIsDownloading(false);
             setProgress(100);
             setSuccessMessage(t('youtube_success'));
             setStatusMessage('');
             setUrl('');
             loadFiles(targetFolder);
-            setTimeout(() => setSuccessMessage(''), 5000);
+            if (successTimerRef.current) clearTimeout(successTimerRef.current);
+            successTimerRef.current = setTimeout(() => {
+              setSuccessMessage('');
+              successTimerRef.current = null;
+            }, 5000);
           } else if (pollData.status === 'error') {
-            clearInterval(pollTimerRef.current);
+            if (pollTimerRef.current) clearInterval(pollTimerRef.current);
+            pollTimerRef.current = null;
             setIsDownloading(false);
             setErrorMessage(pollData.error || t('youtube_error'));
             setStatusMessage('');
