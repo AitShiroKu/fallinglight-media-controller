@@ -7,11 +7,13 @@ import { usePlaylistStore } from './stores/usePlaylistStore';
 import { useFileStore } from './stores/useFileStore';
 import { useSettingsStore } from './stores/useSettingsStore';
 import { useStreamingStore } from './stores/useStreamingStore';
+import { useSwitcherStore } from './stores/useSwitcherStore';
 import PlayerDeck from './components/PlayerDeck';
 import PlaylistDeck from './components/PlaylistDeck';
 import FileManager from './components/FileManager';
 import SchedulerDeck from './components/SchedulerDeck';
 import SettingsDeck from './components/SettingsDeck';
+import SwitcherDeck from './components/SwitcherDeck';
 import AuthModal from './components/AuthModal';
 import { schedulerEngine } from './services/scheduler-engine';
 import {
@@ -26,6 +28,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Bell,
+  Tv,
 } from 'lucide-react';
 
 function QuickVUBar() {
@@ -46,7 +49,14 @@ function QuickVUBar() {
 export default function App() {
   const { lang, toggleLang, t } = useI18n();
   const { isAuthenticated, checkAuth, logout } = useAuthStore();
-  const [activeTab, setActiveTab] = useState<'player' | 'schedule' | 'files' | 'settings'>('player');
+  const [activeTab, setActiveTab] = useState<'player' | 'switcher' | 'schedule' | 'files' | 'settings'>(() => {
+    const p = window.location.pathname;
+    if (p.startsWith('/switcher')) return 'switcher';
+    if (p.startsWith('/files')) return 'files';
+    if (p.startsWith('/schedule')) return 'schedule';
+    if (p.startsWith('/settings')) return 'settings';
+    return 'player';
+  });
   const [clockTime, setClockTime] = useState('');
   const [scheduledAlert, setScheduledAlert] = useState<string | null>(null);
 
@@ -74,6 +84,8 @@ export default function App() {
   const { files, folders, loadFiles } = useFileStore();
   const { settings, loadSettings } = useSettingsStore();
   const { isStreaming, receiverCount, checkStatus } = useStreamingStore();
+  const switcherLive = useSwitcherStore((s) => s.isLive);
+  const switcherReceivers = useSwitcherStore((s) => s.receiverCount);
 
   useEffect(() => {
     // Check authentication & streaming on initial load
@@ -176,6 +188,16 @@ export default function App() {
             </div>
           )}
 
+          {switcherLive && (
+            <button
+              onClick={() => setActiveTab('switcher')}
+              className="hidden sm:flex items-center gap-1.5 bg-rose-500/20 border border-rose-500/40 px-2.5 py-1 rounded-lg text-rose-300 font-mono text-xs animate-pulse hover:bg-rose-500/30 transition"
+            >
+              <span className="w-2 h-2 rounded-full bg-rose-500" />
+              <span className="font-bold text-[10px] uppercase">STUDIO LIVE ({switcherReceivers})</span>
+            </button>
+          )}
+
           <div className="font-mono text-xs sm:text-sm font-semibold text-accent-light tracking-wider bg-dark-950/70 px-3 py-1 rounded-lg border border-dark-600/50 shadow-inner">
             {clockTime || '00:00:00'}
           </div>
@@ -273,6 +295,26 @@ export default function App() {
           </button>
 
           <button
+            onClick={() => setActiveTab('switcher')}
+            className={`flex items-center ${
+              isSidebarCollapsed ? 'justify-center w-11 h-11 relative' : 'gap-2.5 px-3 py-2.5 w-full justify-between'
+            } rounded-xl text-xs font-semibold transition ${
+              activeTab === 'switcher'
+                ? 'bg-accent text-white shadow-md shadow-accent/25 font-bold'
+                : 'text-gray-300 hover:bg-dark-700/60'
+            }`}
+            title={isSidebarCollapsed ? t('tab_switcher') : undefined}
+          >
+            <span className="flex items-center gap-2.5">
+              <Tv className="w-4 h-4 shrink-0" />
+              {!isSidebarCollapsed && <span>{t('tab_switcher')}</span>}
+            </span>
+            {switcherLive && (
+              <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse shrink-0" />
+            )}
+          </button>
+
+          <button
             onClick={() => setActiveTab('files')}
             className={`flex items-center ${
               isSidebarCollapsed ? 'justify-center w-11 h-11' : 'gap-2.5 px-3 py-2.5 w-full'
@@ -360,6 +402,13 @@ export default function App() {
             <PlaylistDeck />
           </div>
 
+          {/* Tab 2: Live Video Switcher Studio */}
+          {(activeTab === 'switcher' || switcherLive) && (
+            <div className={`flex-1 flex-col h-full overflow-hidden ${activeTab === 'switcher' ? 'flex' : 'hidden'}`}>
+              <SwitcherDeck />
+            </div>
+          )}
+
           {/* Tab 2: File Manager & YouTube Downloader */}
           <div className={`flex-1 flex-col h-full overflow-hidden ${activeTab === 'files' ? 'flex' : 'hidden'}`}>
             <FileManager onNavigateToPlayer={() => setActiveTab('player')} />
@@ -381,12 +430,25 @@ export default function App() {
       <nav className="h-16 bg-dark-800/95 backdrop-blur-md border-t border-dark-500/70 flex md:hidden items-center justify-around shrink-0 z-30 px-2">
         <button
           onClick={() => setActiveTab('player')}
-          className={`touch-btn flex flex-col items-center justify-center w-16 h-12 rounded-xl transition ${
+          className={`touch-btn flex flex-col items-center justify-center w-14 h-12 rounded-xl transition ${
             activeTab === 'player' ? 'text-accent font-bold' : 'text-muted hover:text-white'
           }`}
         >
           <Music className="w-5 h-5" />
           <span className="text-[10px] mt-0.5">{t('tab_player')}</span>
+        </button>
+
+        <button
+          onClick={() => setActiveTab('switcher')}
+          className={`touch-btn relative flex flex-col items-center justify-center w-14 h-12 rounded-xl transition ${
+            activeTab === 'switcher' ? 'text-accent font-bold' : 'text-muted hover:text-white'
+          }`}
+        >
+          <Tv className="w-5 h-5" />
+          <span className="text-[10px] mt-0.5">{t('tab_switcher')}</span>
+          {switcherLive && (
+            <span className="absolute top-1.5 right-2.5 w-2 h-2 rounded-full bg-rose-500 animate-pulse" />
+          )}
         </button>
 
         <button
