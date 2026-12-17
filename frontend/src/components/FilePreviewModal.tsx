@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { FileItem } from '../stores/useFileStore';
+import { usePlayerStore } from '../stores/usePlayerStore';
 import { useI18n } from '../services/i18n';
 import {
   X,
@@ -67,6 +68,18 @@ export default function FilePreviewModal({
   const currentIndex = file ? files.findIndex((f) => f.path === file.path) : -1;
   const hasPrev = currentIndex > 0;
   const hasNext = currentIndex >= 0 && currentIndex < files.length - 1;
+
+  // Pause global player when auditioning an audio or video file to avoid double playback
+  useEffect(() => {
+    if (!file) return;
+    const cat = getMediaCategory(file);
+    if (cat === 'audio' || cat === 'video') {
+      const player = usePlayerStore.getState();
+      if (player.isPlaying) {
+        player.pause();
+      }
+    }
+  }, [file]);
 
   useEffect(() => {
     if (!file) return;

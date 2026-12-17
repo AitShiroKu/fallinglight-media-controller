@@ -587,11 +587,13 @@
       var duckVol = Math.max(0, currentVolume * 0.15);
       if (audioEl && streamMode !== 'video') audioEl.volume = duckVol;
       if (videoEl && streamMode === 'both') videoEl.volume = duckVol;
+      applySwitcherVolume(duckVol);
       if (duckEl) duckEl.classList.remove('hidden');
     } else if (!active && isDucked) {
       isDucked = false;
       if (audioEl && streamMode !== 'video') audioEl.volume = currentVolume;
       if (videoEl && streamMode === 'both') videoEl.volume = currentVolume;
+      applySwitcherVolume(currentVolume);
       if (duckEl) duckEl.classList.add('hidden');
     }
   }
@@ -1284,6 +1286,7 @@
     if (streamMode === 'video') {
       var pureVideo = document.getElementById('switcher-video-pure');
       if (pureVideo) {
+        if (pureVideo.srcObject === stream) return;
         pureVideo.srcObject = stream;
         pureVideo.muted = true;
         pureVideo.volume = 0;
@@ -1295,6 +1298,7 @@
           }
         };
         pureVideo.play().catch(function (err) {
+          if (err && err.name === 'AbortError') return;
           console.warn('[SwitcherReceiver] Pure video play warning:', err);
         });
       }
@@ -1305,7 +1309,13 @@
       var swAudio = getSwitcherAudioEl();
       if (swAudio) {
         var audioTracks = stream.getAudioTracks();
-        var audioOnlyStream = audioTracks.length > 0 ? new MediaStream(audioTracks) : stream;
+        if (audioTracks.length === 0) return;
+        var existingTracks =
+          swAudio.srcObject && typeof swAudio.srcObject.getAudioTracks === 'function'
+            ? swAudio.srcObject.getAudioTracks()
+            : [];
+        if (existingTracks.length > 0 && existingTracks[0].id === audioTracks[0].id) return;
+        var audioOnlyStream = new MediaStream(audioTracks);
         swAudio.srcObject = audioOnlyStream;
         swAudio.muted = false;
         swAudio.volume = isDucked ? Math.max(0, currentVolume * 0.15) : currentVolume;
@@ -1314,6 +1324,7 @@
           pa.then(function () {
             showSwitcherUnmutePrompt(false);
           }).catch(function (err) {
+            if (err && err.name === 'AbortError') return;
             console.warn('[SwitcherReceiver] Audio autoplay blocked, showing enable prompt:', err);
             showSwitcherUnmutePrompt(true);
           });
@@ -1325,6 +1336,7 @@
     // Default: both video + audio
     var swVideo = getSwitcherVideoEl();
     if (swVideo) {
+      if (swVideo.srcObject === stream) return;
       swVideo.srcObject = stream;
       swVideo.muted = false;
       swVideo.volume = isDucked ? Math.max(0, currentVolume * 0.15) : currentVolume;
@@ -1333,10 +1345,12 @@
         pv.then(function () {
           showSwitcherUnmutePrompt(false);
         }).catch(function (err) {
+          if (err && err.name === 'AbortError') return;
           console.warn('[SwitcherReceiver] Autoplay with audio blocked, falling back to muted video + unmute prompt:', err);
           swVideo.muted = true;
           showSwitcherUnmutePrompt(true);
           swVideo.play().catch(function (e2) {
+            if (e2 && e2.name === 'AbortError') return;
             console.error('[SwitcherReceiver] Muted live video playback failed:', e2);
           });
         });

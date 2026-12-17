@@ -467,12 +467,14 @@
     try {
       showError("");
       const prevStream = localStream;
-      const newStream = await navigator.mediaDevices.getUserMedia(buildConstraints());
       if (prevStream) {
         for (const t of prevStream.getTracks()) {
           try { t.stop(); } catch {}
         }
+        localStream = null;
+        previewVideo.srcObject = null;
       }
+      const newStream = await navigator.mediaDevices.getUserMedia(buildConstraints());
       localStream = newStream;
       previewVideo.srcObject = newStream;
       try { await previewVideo.play(); } catch {}
@@ -480,10 +482,17 @@
       updateMetaLine();
 
       if (pc && !forceRenegotiate) {
+        const senders = pc.getSenders();
         const newVideoTrack = newStream.getVideoTracks()[0];
-        const videoSender = pc.getSenders().find((s) => s.track && s.track.kind === "video");
-        if (videoSender && newVideoTrack) {
+        const newAudioTrack = newStream.getAudioTracks()[0];
+        const videoSender = senders.find((s) => s.track && s.track.kind === "video");
+        const audioSender = senders.find((s) => s.track && s.track.kind === "audio");
+        const audioOk = audioEnabled ? Boolean(audioSender && newAudioTrack) : !audioSender;
+        if (videoSender && newVideoTrack && audioOk) {
           await videoSender.replaceTrack(newVideoTrack);
+          if (audioEnabled && audioSender && newAudioTrack) {
+            await audioSender.replaceTrack(newAudioTrack);
+          }
           return;
         }
       }

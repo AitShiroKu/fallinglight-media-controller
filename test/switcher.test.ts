@@ -572,4 +572,40 @@ describe("Stream Receiver Live Switcher UI Integration", () => {
     expect(js).toContain("switcher-video-pure");
     expect(js).toContain("switcher-audio");
   });
+
+  it("guards duplicate ontrack attachments, ignores AbortError, and ducks live switcher volume", async () => {
+    const js = await Bun.file("public/js/stream-receiver.js").text();
+    expect(js).toContain("if (pureVideo.srcObject === stream) return;");
+    expect(js).toContain("if (swVideo.srcObject === stream) return;");
+    expect(js).toContain("if (audioTracks.length === 0) return;");
+    expect(js).toContain("err.name === 'AbortError'");
+    expect(js).toContain("applySwitcherVolume(duckVol);");
+    expect(js).toContain("applySwitcherVolume(currentVolume);");
+  });
+
+  it("releases previous camera tracks before getUserMedia and replaces audio sender in phone-cam.js", async () => {
+    const js = await Bun.file("public/js/phone-cam.js").text();
+    const restartIdx = js.indexOf("async function restartMediaAndRenegotiate");
+    const stopIdx = js.indexOf("prevStream.getTracks()", restartIdx);
+    const gumIdx = js.indexOf("getUserMedia(buildConstraints())", restartIdx);
+    expect(restartIdx).toBeGreaterThan(-1);
+    expect(stopIdx).toBeGreaterThan(restartIdx);
+    expect(gumIdx).toBeGreaterThan(stopIdx);
+    expect(js).toContain("audioSender.replaceTrack(newAudioTrack)");
+  });
+
+  it("re-attaches and detaches phone camera audio channels on renegotiation in switcher-engine.ts", async () => {
+    const ts = await Bun.file("frontend/src/services/switcher-engine.ts").text();
+    const syncIdx = ts.indexOf("private syncPhoneCameraSource");
+    const closeIdx = ts.indexOf("private closeCameraPeer", syncIdx);
+    const body = ts.slice(syncIdx, closeIdx);
+    expect(body).toContain("streamChanged");
+    expect(body).toContain("this.detachAudioChannel(entry.sourceId)");
+  });
+
+  it("pauses global player when previewing audio or video in FilePreviewModal.tsx", async () => {
+    const tsx = await Bun.file("frontend/src/components/FilePreviewModal.tsx").text();
+    expect(tsx).toContain("usePlayerStore");
+    expect(tsx).toContain("player.pause()");
+  });
 });

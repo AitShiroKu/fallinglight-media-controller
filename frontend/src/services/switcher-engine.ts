@@ -1958,6 +1958,7 @@ class SwitcherEngine {
         this.attachAudioStream(entry.sourceId, info.name, 'camera', entry.stream);
       }
     } else {
+      const streamChanged = existing.stream !== entry.stream;
       existing.stream = entry.stream;
       existing.info.hasVideo = hasVideo;
       if (existing.videoEl) {
@@ -1966,9 +1967,14 @@ class SwitcherEngine {
         }
         existing.videoEl.play().catch(() => {});
       }
-      if (hasAudio && !existing.info.hasAudio) {
-        existing.info.hasAudio = true;
-        this.attachAudioStream(entry.sourceId, existing.info.name, 'camera', entry.stream);
+      if (hasAudio) {
+        if (!existing.info.hasAudio || streamChanged || !this.audioChannels.has(entry.sourceId)) {
+          existing.info.hasAudio = true;
+          this.attachAudioStream(entry.sourceId, existing.info.name, 'camera', entry.stream);
+        }
+      } else if (existing.info.hasAudio || this.audioChannels.has(entry.sourceId)) {
+        existing.info.hasAudio = false;
+        this.detachAudioChannel(entry.sourceId);
       }
     }
 
