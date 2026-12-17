@@ -40,6 +40,11 @@ const isVideoFilename = (name: string): boolean => {
   return ['.mp4', '.webm', '.mkv', '.avi'].includes(ext);
 };
 
+const isImageFilename = (name: string): boolean => {
+  const ext = name.slice(name.lastIndexOf('.')).toLowerCase();
+  return ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg'].includes(ext);
+};
+
 export const usePlaylistStore = create<PlaylistState>((set, get) => ({
     items: [],
     currentIndex: -1,
@@ -86,7 +91,9 @@ export const usePlaylistStore = create<PlaylistState>((set, get) => ({
       try {
         const res = await fetch('/api/files?folder=' + encodeURIComponent(folderPath));
         const data = await res.json();
-        const files: any[] = data.files || [];
+        const files: any[] = (data.files || []).filter(
+          (f: any) => !f.isImage && !isImageFilename(f.path || f.name || '')
+        );
         if (files.length === 0) return;
 
         const startIndex = get().items.length;
@@ -104,7 +111,9 @@ export const usePlaylistStore = create<PlaylistState>((set, get) => ({
       try {
         const res = await fetch('/api/files?folder=' + encodeURIComponent(folderPath));
         const data = await res.json();
-        const files: any[] = data.files || [];
+        const files: any[] = (data.files || []).filter(
+          (f: any) => !f.isImage && !isImageFilename(f.path || f.name || '')
+        );
         files.forEach((f) => {
           get().addTrack(f.path || f.name, 1, true);
         });

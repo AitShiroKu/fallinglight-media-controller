@@ -8,6 +8,7 @@ export interface FileItem {
   sizeFormatted: string;
   extension: string;
   isVideo: boolean;
+  isImage?: boolean;
   modifiedAt: string;
 }
 

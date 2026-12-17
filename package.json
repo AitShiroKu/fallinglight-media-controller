@@ -8,7 +8,8 @@
     "build": "bun run build:ui",
     "build:ui": "cd frontend && bun run build",
     "start": "bun run src/index.ts",
-    "test": "bun test"
+    "test": "bun test",
+    "build:appimage": "bash packaging/appimage/build-appimage.sh"
   },
   "dependencies": {
     "@elysiajs/static": "^1.4.0",

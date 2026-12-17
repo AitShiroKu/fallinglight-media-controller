@@ -12,6 +12,7 @@ import { schedulerRoutes } from "./routes/scheduler";
 import { settingsRoutes } from "./routes/settings";
 import { youtubeRoutes } from "./routes/youtube";
 import { streamingRoutes } from "./routes/streaming";
+import { switcherRoutes } from "./routes/switcher";
 import { startSchedulerDaemon } from "./services/scheduler-daemon";
 import { initStorage, UPLOADS_DIR } from "./utils/storage";
 import { join, resolve } from "node:path";
@@ -104,6 +105,17 @@ const app = new Elysia()
       },
     });
   })
+  .get("/switcher", async () => {
+    const filePath = hasDist ? join(DIST_DIR, "index.html") : join(PUBLIC_DIR, "index.html");
+    return new Response(Bun.file(filePath), {
+      headers: {
+        "content-type": "text/html; charset=utf-8",
+        "cache-control": "no-cache, no-store, must-revalidate",
+        "pragma": "no-cache",
+        "expires": "0",
+      },
+    });
+  })
 
   // Serve uploaded media files from uploads/ with Unicode, nested folders & Range support
   .get("/uploads/*", async ({ params, set }) => {
@@ -139,11 +151,21 @@ const app = new Elysia()
         ".webm": "video/webm",
         ".mkv": "video/x-matroska",
         ".avi": "video/x-msvideo",
+        ".png": "image/png",
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".webp": "image/webp",
+        ".gif": "image/gif",
+        ".svg": "image/svg+xml",
       };
       const ext = decoded.slice(decoded.lastIndexOf(".")).toLowerCase();
-      const contentType = file.type || mimeTypes[ext] || "application/octet-stream";
+      const contentType = mimeTypes[ext] || file.type || "application/octet-stream";
 
       set.headers["content-type"] = contentType;
+      set.headers["x-content-type-options"] = "nosniff";
+      if (ext === ".svg") {
+        set.headers["content-security-policy"] = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
+      }
       set.headers["access-control-allow-origin"] = "*";
       set.headers["accept-ranges"] = "bytes";
       return file;
@@ -175,6 +197,17 @@ const app = new Elysia()
     });
   })
 
+  // Serve wireless phone camera sender page
+  .get("/cam", async () => {
+    const html = Bun.file(join(PROJECT_ROOT, "public", "cam.html"));
+    return new Response(html, {
+      headers: {
+        "content-type": "text/html; charset=utf-8",
+        "cache-control": "no-cache, no-store, must-revalidate",
+      },
+    });
+  })
+
   // API routes
   .use(authRoutes)
   .use(fileRoutes)
@@ -182,6 +215,7 @@ const app = new Elysia()
   .use(settingsRoutes)
   .use(youtubeRoutes)
   .use(streamingRoutes)
+  .use(switcherRoutes)
 
   // Health check
   .get("/api/health", () => ({ status: "ok", time: new Date().toISOString() }));

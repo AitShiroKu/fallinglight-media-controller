@@ -51,28 +51,34 @@ function pruneDeadSockets() {
   }
 }
 
-function sendTo(ws: any, data: object) {
+function sendTo(ws: any, data: object): boolean {
   try {
     if (ws && isSocketAlive(ws)) {
       ws.send(JSON.stringify(data));
+      return true;
     }
   } catch {
-    // ignore send errors
+    // ignore send errors — caller can prune dead socket
   }
+  return false;
 }
 
 export function broadcastToReceivers(data: object) {
   if (!activeRoom) return;
   pruneDeadSockets();
-  for (const receiver of activeRoom.receivers) {
-    sendTo(receiver, data);
+  for (const receiver of Array.from(activeRoom.receivers)) {
+    if (!sendTo(receiver, data)) {
+      activeRoom.receivers.delete(receiver);
+    }
   }
 }
 
 export function relayToController(data: object) {
   if (activeRoom?.controllerWs) {
-    if (activeRoom.controllerWs.readyState === 1) {
-      sendTo(activeRoom.controllerWs, data);
+    if (isSocketAlive(activeRoom.controllerWs)) {
+      if (!sendTo(activeRoom.controllerWs, data)) {
+        activeRoom.controllerWs = null;
+      }
     } else {
       activeRoom.controllerWs = null;
     }
@@ -219,7 +225,7 @@ const streamingApi = requireAuth(
       standbyCount: standbyReceivers.size,
       receivers: Array.from(activeRoom.receivers).map((r: any, idx: number) => ({
         index: idx + 1,
-        readyState: r.readyState,
+        readyState: r.readyState ?? r.raw?.readyState ?? 1,
         remoteAddress: r.remoteAddress || "connected",
       })),
       serverTime: new Date().toISOString(),
@@ -254,7 +260,7 @@ const streamingApi = requireAuth(
       success: true,
       receiverCount: activeRoom ? activeRoom.receivers.size : standbyReceivers.size,
       standbyCount: standbyReceivers.size,
-      controllerConnected: !!(activeRoom?.controllerWs && activeRoom.controllerWs.readyState === 1),
+      controllerConnected: !!(activeRoom?.controllerWs && isSocketAlive(activeRoom.controllerWs)),
     };
   })
 );
@@ -367,6 +373,8 @@ const streamingWs = new Elysia()
       } catch {
         return;
       }
+
+      if (!data || typeof data !== "object") return;
 
       if (data.type === "ping") {
         sendTo(ws, { type: "pong", time: Date.now() });

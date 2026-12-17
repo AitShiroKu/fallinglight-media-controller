@@ -562,6 +562,7 @@
     var vol = isDucked ? Math.max(0, currentVolume * 0.15) : currentVolume;
     if (audioEl && streamMode !== 'video') audioEl.volume = vol;
     if (videoEl && streamMode === 'both') videoEl.volume = vol;
+    applySwitcherVolume(vol);
     updateVolumeUI();
   }
 
@@ -586,11 +587,13 @@
       var duckVol = Math.max(0, currentVolume * 0.15);
       if (audioEl && streamMode !== 'video') audioEl.volume = duckVol;
       if (videoEl && streamMode === 'both') videoEl.volume = duckVol;
+      applySwitcherVolume(duckVol);
       if (duckEl) duckEl.classList.remove('hidden');
     } else if (!active && isDucked) {
       isDucked = false;
       if (audioEl && streamMode !== 'video') audioEl.volume = currentVolume;
       if (videoEl && streamMode === 'both') videoEl.volume = currentVolume;
+      applySwitcherVolume(currentVolume);
       if (duckEl) duckEl.classList.add('hidden');
     }
   }
@@ -1061,6 +1064,489 @@
         unlockOverlay.style.display = 'none';
       }, 300);
     }
+
+    // Also unmute live switcher broadcast if active
+    unmuteSwitcher();
+  }
+
+  // ── Live Video Switcher WebRTC Receiver (/ws/switcher) ────
+  var switcherWs = null;
+  var switcherReconnectTimer = null;
+  var switcherClientId = null;
+  var switcherLive = false;
+  var switcherScene = null;
+  var switcherPc = null;
+  var switcherPendingIce = [];
+  var switcherRemoteStream = null;
+  var switcherRetryOfferTimer = null;
+  var switcherStreamSourceNode = null;
+
+  var SWITCHER_ICE_SERVERS = [
+    { urls: 'stun:stun.l.google.com:19302' },
+    { urls: 'stun:stun1.l.google.com:19302' }
+  ];
+
+  function getSwitcherVideoEl() {
+    if (streamMode === 'video') {
+      return document.getElementById('switcher-video-pure');
+    }
+    return document.getElementById('switcher-video');
+  }
+
+  function getSwitcherAudioEl() {
+    return document.getElementById('switcher-audio');
+  }
+
+  function applySwitcherVolume(vol) {
+    if (streamMode === 'video') return;
+    var sv = document.getElementById('switcher-video');
+    var sa = document.getElementById('switcher-audio');
+    if (sv && streamMode === 'both') sv.volume = vol;
+    if (sa && streamMode === 'audio') sa.volume = vol;
+  }
+
+  function switcherWsSend(data) {
+    if (switcherWs && switcherWs.readyState === WebSocket.OPEN) {
+      switcherWs.send(JSON.stringify(data));
+    }
+  }
+
+  function updateSwitcherSceneUI() {
+    var sceneLabel = document.getElementById('switcher-scene-label');
+    if (sceneLabel) {
+      if (switcherScene) {
+        sceneLabel.textContent = switcherScene;
+        sceneLabel.classList.remove('hidden');
+      } else {
+        sceneLabel.textContent = '';
+        sceneLabel.classList.add('hidden');
+      }
+    }
+
+    var audioScene = document.getElementById('switcher-audio-scene');
+    if (audioScene) {
+      audioScene.textContent = switcherScene ? ('LIVE — ' + switcherScene) : 'กำลังถ่ายทอดสด';
+    }
+
+    if (switcherLive && streamMode === 'video') {
+      var hudTitle = document.getElementById('hud-track-title');
+      if (hudTitle) {
+        hudTitle.textContent = switcherScene ? ('LIVE SWITCHER — ' + switcherScene) : 'LIVE SWITCHER';
+      }
+    }
+  }
+
+  function showSwitcherUnmutePrompt(show) {
+    var promptEl = document.getElementById('switcher-unmute-prompt');
+    if (!promptEl) return;
+    if (show && streamMode !== 'video') {
+      promptEl.classList.remove('hidden');
+    } else {
+      promptEl.classList.add('hidden');
+    }
+  }
+
+  function unmuteSwitcher() {
+    if (!switcherLive || streamMode === 'video') {
+      showSwitcherUnmutePrompt(false);
+      return;
+    }
+    var targetEl = streamMode === 'audio' ? getSwitcherAudioEl() : getSwitcherVideoEl();
+    if (!targetEl) return;
+
+    targetEl.muted = false;
+    targetEl.volume = isDucked ? Math.max(0, currentVolume * 0.15) : currentVolume;
+    var p = targetEl.play();
+    if (p && typeof p.then === 'function') {
+      p.then(function () {
+        showSwitcherUnmutePrompt(false);
+      }).catch(function () {
+        showSwitcherUnmutePrompt(true);
+      });
+    } else {
+      showSwitcherUnmutePrompt(false);
+    }
+  }
+
+  function enterSwitcherLiveUI() {
+    // Pause any local file playback cleanly so audio/video don't collide
+    if (audioEl && !audioEl.paused) {
+      try { audioEl.pause(); } catch (e) {}
+    }
+    if (videoEl && !videoEl.paused) {
+      try { videoEl.pause(); } catch (e) {}
+    }
+
+    updateSwitcherSceneUI();
+
+    if (streamMode === 'video') {
+      var standbyEl = document.getElementById('video-standby');
+      var pureSwitcherVideo = document.getElementById('switcher-video-pure');
+      var hudQuality = document.getElementById('hud-quality-dropdown');
+      if (standbyEl) standbyEl.classList.add('hidden');
+      if (videoEl) videoEl.classList.add('hidden');
+      if (pureSwitcherVideo) pureSwitcherVideo.classList.remove('hidden');
+      if (hudQuality) hudQuality.classList.add('hidden');
+      showHUD();
+    } else {
+      var container = document.getElementById('switcher-live-container');
+      var swVideo = document.getElementById('switcher-video');
+      var swAudioBanner = document.getElementById('switcher-audio-banner');
+      var swFsBtn = document.getElementById('btn-switcher-fullscreen');
+      var swBadge = document.getElementById('switcher-live-badge');
+
+      if (container) container.classList.remove('hidden');
+      if (videoContainer) videoContainer.classList.add('hidden');
+
+      if (streamMode === 'audio') {
+        if (swVideo) swVideo.classList.add('hidden');
+        if (swFsBtn) swFsBtn.classList.add('hidden');
+        if (swBadge) swBadge.classList.add('hidden');
+        if (swAudioBanner) swAudioBanner.classList.remove('hidden');
+      } else {
+        if (swVideo) swVideo.classList.remove('hidden');
+        if (swFsBtn) swFsBtn.classList.remove('hidden');
+        if (swBadge) swBadge.classList.remove('hidden');
+        if (swAudioBanner) swAudioBanner.classList.add('hidden');
+      }
+    }
+  }
+
+  function exitSwitcherLiveUI() {
+    showSwitcherUnmutePrompt(false);
+
+    if (switcherRetryOfferTimer) {
+      clearTimeout(switcherRetryOfferTimer);
+      switcherRetryOfferTimer = null;
+    }
+
+    if (switcherStreamSourceNode) {
+      try { switcherStreamSourceNode.disconnect(); } catch (e) {}
+      switcherStreamSourceNode = null;
+    }
+
+    var swVideo = document.getElementById('switcher-video');
+    var swVideoPure = document.getElementById('switcher-video-pure');
+    var swAudio = document.getElementById('switcher-audio');
+
+    [swVideo, swVideoPure, swAudio].forEach(function (el) {
+      if (el) {
+        try { el.pause(); } catch (e) {}
+        try { el.srcObject = null; } catch (e) {}
+      }
+    });
+
+    if (streamMode === 'video') {
+      var standbyEl = document.getElementById('video-standby');
+      var hudQuality = document.getElementById('hud-quality-dropdown');
+      var hudTitle = document.getElementById('hud-track-title');
+      var resBadge = document.getElementById('hud-resolution-badge');
+
+      if (swVideoPure) swVideoPure.classList.add('hidden');
+      if (hudQuality) hudQuality.classList.remove('hidden');
+
+      if (currentTrack && isCurrentMediaVideo && videoEl && videoEl.src) {
+        if (videoEl) videoEl.classList.remove('hidden');
+        if (standbyEl) standbyEl.classList.add('hidden');
+        if (hudTitle) hudTitle.textContent = currentTrack.replace(/\.[^/.]+$/, '');
+      } else {
+        if (standbyEl) standbyEl.classList.remove('hidden');
+        if (videoEl) videoEl.classList.add('hidden');
+        if (hudTitle) hudTitle.textContent = '—';
+        if (resBadge) resBadge.classList.add('hidden');
+      }
+    } else {
+      var container = document.getElementById('switcher-live-container');
+      if (container) container.classList.add('hidden');
+      if (currentTrack && isCurrentMediaVideo && streamMode === 'both' && videoContainer) {
+        videoContainer.classList.remove('hidden');
+      }
+    }
+  }
+
+  function closeSwitcherPeer() {
+    switcherPendingIce = [];
+    switcherRemoteStream = null;
+    if (switcherPc) {
+      try {
+        switcherPc.ontrack = null;
+        switcherPc.onicecandidate = null;
+        switcherPc.onconnectionstatechange = null;
+        switcherPc.close();
+      } catch (e) {}
+      switcherPc = null;
+    }
+  }
+
+  function attachSwitcherStream(stream) {
+    if (!stream) return;
+    switcherRemoteStream = stream;
+    enterSwitcherLiveUI();
+
+    if (streamMode === 'video') {
+      var pureVideo = document.getElementById('switcher-video-pure');
+      if (pureVideo) {
+        if (pureVideo.srcObject === stream) return;
+        pureVideo.srcObject = stream;
+        pureVideo.muted = true;
+        pureVideo.volume = 0;
+        pureVideo.onloadedmetadata = function () {
+          var resBadge = document.getElementById('hud-resolution-badge');
+          if (resBadge && pureVideo.videoWidth && pureVideo.videoHeight) {
+            resBadge.textContent = getResolutionTag(pureVideo.videoWidth, pureVideo.videoHeight, 'LIVE');
+            resBadge.classList.remove('hidden');
+          }
+        };
+        pureVideo.play().catch(function (err) {
+          if (err && err.name === 'AbortError') return;
+          console.warn('[SwitcherReceiver] Pure video play warning:', err);
+        });
+      }
+      return;
+    }
+
+    if (streamMode === 'audio') {
+      var swAudio = getSwitcherAudioEl();
+      if (swAudio) {
+        var audioTracks = stream.getAudioTracks();
+        if (audioTracks.length === 0) return;
+        var existingTracks =
+          swAudio.srcObject && typeof swAudio.srcObject.getAudioTracks === 'function'
+            ? swAudio.srcObject.getAudioTracks()
+            : [];
+        if (existingTracks.length > 0 && existingTracks[0].id === audioTracks[0].id) return;
+        var audioOnlyStream = new MediaStream(audioTracks);
+        swAudio.srcObject = audioOnlyStream;
+        swAudio.muted = false;
+        swAudio.volume = isDucked ? Math.max(0, currentVolume * 0.15) : currentVolume;
+        var pa = swAudio.play();
+        if (pa && typeof pa.catch === 'function') {
+          pa.then(function () {
+            showSwitcherUnmutePrompt(false);
+          }).catch(function (err) {
+            if (err && err.name === 'AbortError') return;
+            console.warn('[SwitcherReceiver] Audio autoplay blocked, showing enable prompt:', err);
+            showSwitcherUnmutePrompt(true);
+          });
+        }
+      }
+      return;
+    }
+
+    // Default: both video + audio
+    var swVideo = getSwitcherVideoEl();
+    if (swVideo) {
+      if (swVideo.srcObject === stream) return;
+      swVideo.srcObject = stream;
+      swVideo.muted = false;
+      swVideo.volume = isDucked ? Math.max(0, currentVolume * 0.15) : currentVolume;
+      var pv = swVideo.play();
+      if (pv && typeof pv.catch === 'function') {
+        pv.then(function () {
+          showSwitcherUnmutePrompt(false);
+        }).catch(function (err) {
+          if (err && err.name === 'AbortError') return;
+          console.warn('[SwitcherReceiver] Autoplay with audio blocked, falling back to muted video + unmute prompt:', err);
+          swVideo.muted = true;
+          showSwitcherUnmutePrompt(true);
+          swVideo.play().catch(function (e2) {
+            if (e2 && e2.name === 'AbortError') return;
+            console.error('[SwitcherReceiver] Muted live video playback failed:', e2);
+          });
+        });
+      }
+    }
+  }
+
+  function handleSwitcherOffer(sdp) {
+    if (!sdp || typeof RTCPeerConnection === 'undefined') return;
+    closeSwitcherPeer();
+
+    var pc = new RTCPeerConnection({ iceServers: SWITCHER_ICE_SERVERS });
+    switcherPc = pc;
+    var inboundStream = new MediaStream();
+
+    pc.onicecandidate = function (event) {
+      if (event.candidate) {
+        switcherWsSend({
+          type: 'webrtc_ice',
+          candidate: event.candidate
+        });
+      }
+    };
+
+    pc.ontrack = function (event) {
+      if (event.streams && event.streams[0]) {
+        attachSwitcherStream(event.streams[0]);
+      } else if (event.track) {
+        inboundStream.addTrack(event.track);
+        attachSwitcherStream(inboundStream);
+      }
+    };
+
+    pc.onconnectionstatechange = function () {
+      if (switcherPc !== pc) return;
+      if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected') {
+        if (switcherLive) {
+          if (switcherRetryOfferTimer) clearTimeout(switcherRetryOfferTimer);
+          switcherRetryOfferTimer = setTimeout(function () {
+            if (switcherLive) {
+              switcherWsSend({ type: 'request_offer' });
+            }
+          }, 2000);
+        }
+      }
+    };
+
+    pc.setRemoteDescription(new RTCSessionDescription(sdp))
+      .then(function () {
+        // Flush any ICE candidates that arrived before remote description was set
+        var queued = switcherPendingIce.slice();
+        switcherPendingIce = [];
+        queued.forEach(function (cand) {
+          pc.addIceCandidate(new RTCIceCandidate(cand)).catch(function () {});
+        });
+        return pc.createAnswer();
+      })
+      .then(function (answer) {
+        return pc.setLocalDescription(answer);
+      })
+      .then(function () {
+        if (switcherPc === pc && pc.localDescription) {
+          switcherWsSend({
+            type: 'webrtc_answer',
+            sdp: pc.localDescription
+          });
+        }
+      })
+      .catch(function (err) {
+        console.error('[SwitcherReceiver] Failed to handle WebRTC offer:', err);
+      });
+  }
+
+  function handleSwitcherMessage(data) {
+    if (!data || typeof data !== 'object') return;
+    switch (data.type) {
+      case 'connected':
+        switcherClientId = data.clientId || null;
+        switcherLive = !!data.live;
+        switcherScene = data.activeScene || null;
+        if (switcherLive) {
+          enterSwitcherLiveUI();
+        }
+        break;
+
+      case 'broadcast_started':
+        switcherLive = true;
+        if (data.activeScene !== undefined) switcherScene = data.activeScene;
+        enterSwitcherLiveUI();
+        break;
+
+      case 'broadcast_stopped':
+        switcherLive = false;
+        closeSwitcherPeer();
+        exitSwitcherLiveUI();
+        break;
+
+      case 'scene_update':
+        switcherScene = data.activeScene || null;
+        updateSwitcherSceneUI();
+        break;
+
+      case 'webrtc_offer':
+        switcherLive = true;
+        handleSwitcherOffer(data.sdp);
+        break;
+
+      case 'webrtc_ice':
+        if (data.candidate) {
+          if (switcherPc && switcherPc.remoteDescription) {
+            switcherPc.addIceCandidate(new RTCIceCandidate(data.candidate)).catch(function () {});
+          } else {
+            switcherPendingIce.push(data.candidate);
+          }
+        }
+        break;
+
+      case 'pong':
+        break;
+    }
+  }
+
+  function connectSwitcher() {
+    if (switcherWs) {
+      try { switcherWs.close(); } catch (e) {}
+      switcherWs = null;
+    }
+
+    var protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    var url = protocol + '//' + window.location.host + '/ws/switcher?role=receiver';
+
+    try {
+      switcherWs = new WebSocket(url);
+    } catch (e) {
+      scheduleSwitcherReconnect(3000);
+      return;
+    }
+
+    switcherWs.onmessage = function (event) {
+      var data;
+      try { data = JSON.parse(event.data); } catch (e) { return; }
+      handleSwitcherMessage(data);
+    };
+
+    switcherWs.onclose = function () {
+      if (switcherLive) {
+        switcherLive = false;
+        closeSwitcherPeer();
+        exitSwitcherLiveUI();
+      }
+      scheduleSwitcherReconnect(2500);
+    };
+
+    switcherWs.onerror = function () {
+      // onclose handles reconnect
+    };
+  }
+
+  function scheduleSwitcherReconnect(ms) {
+    if (switcherReconnectTimer) clearTimeout(switcherReconnectTimer);
+    switcherReconnectTimer = setTimeout(connectSwitcher, ms);
+  }
+
+  // Keepalive ping for switcher WebSocket
+  setInterval(function () {
+    if (switcherWs && switcherWs.readyState === 1) {
+      switcherWsSend({ type: 'ping' });
+    }
+  }, 15000);
+
+  // Wire Switcher UI buttons (unmute prompt + fullscreen)
+  function initSwitcherUI() {
+    var unmuteBtn = document.getElementById('switcher-unmute-prompt');
+    if (unmuteBtn) {
+      unmuteBtn.addEventListener('click', function (e) {
+        e.stopPropagation();
+        unmuteSwitcher();
+      });
+    }
+
+    var swFsBtn = document.getElementById('btn-switcher-fullscreen');
+    if (swFsBtn) {
+      swFsBtn.addEventListener('click', function () {
+        var container = document.getElementById('switcher-live-container');
+        if (!document.fullscreenElement) {
+          (container || document.documentElement).requestFullscreen().catch(function () {});
+        } else {
+          document.exitFullscreen().catch(function () {});
+        }
+      });
+    }
+  }
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initSwitcherUI);
+  } else {
+    initSwitcherUI();
   }
 
   // Expose globally
@@ -1071,7 +1557,10 @@
     updateResolutionUI: updateResolutionUI,
     getResolution: function () { return currentResolution; },
     play: play,
-    handleMessage: handleMessage
+    handleMessage: handleMessage,
+    handleSwitcherMessage: handleSwitcherMessage,
+    isSwitcherLive: function () { return switcherLive; },
+    unmuteSwitcher: unmuteSwitcher
   };
 
   if (unlockBtn) {
@@ -1103,6 +1592,7 @@
     return msg;
   });
 
-  // Start connection
+  // Start connections
   connect();
+  connectSwitcher();
 })();

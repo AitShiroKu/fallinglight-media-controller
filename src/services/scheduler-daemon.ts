@@ -37,6 +37,7 @@ export function isDayMatched(dayIndex: number, days?: string[]): boolean {
 // Track fired jobs in memory to avoid duplicate triggers within the same minute
 const firedHistory = new Set<string>();
 let checkInterval: ReturnType<typeof setInterval> | null = null;
+let startupTimeout: ReturnType<typeof setTimeout> | null = null;
 
 export function clearFiredHistory(): void {
   firedHistory.clear();
@@ -94,9 +95,11 @@ export async function checkAndRunSchedules(customDate?: Date): Promise<ScheduleJ
 
       // 2. Broadcast directly to all receiver speakers/displays
       ensureStreamingRoom();
+      const targetVol = job.volume ?? 80;
       broadcastToReceivers({
         type: "volume",
-        volume: job.volume ?? 80,
+        level: targetVol,
+        volume: targetVol,
       });
       broadcastToReceivers({
         type: "play",
@@ -115,7 +118,8 @@ export function startSchedulerDaemon(intervalMs = 10000): void {
   console.log("[SchedulerDaemon] Starting background scheduler daemon (interval 10s)...");
 
   // Initial check shortly after startup
-  setTimeout(() => {
+  startupTimeout = setTimeout(() => {
+    startupTimeout = null;
     checkAndRunSchedules().catch((err) =>
       console.error("[SchedulerDaemon] Startup check error:", err)
     );
@@ -129,6 +133,10 @@ export function startSchedulerDaemon(intervalMs = 10000): void {
 }
 
 export function stopSchedulerDaemon(): void {
+  if (startupTimeout) {
+    clearTimeout(startupTimeout);
+    startupTimeout = null;
+  }
   if (checkInterval) {
     clearInterval(checkInterval);
     checkInterval = null;

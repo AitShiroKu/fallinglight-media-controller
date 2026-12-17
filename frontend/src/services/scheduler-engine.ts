@@ -113,6 +113,10 @@ class SchedulerEngineService {
       clearInterval(this.timer);
       this.timer = null;
     }
+    if (this.currentAlertTimeout) {
+      clearTimeout(this.currentAlertTimeout);
+      this.currentAlertTimeout = null;
+    }
     if (this.unsubscribeTrigger) {
       this.unsubscribeTrigger();
       this.unsubscribeTrigger = null;

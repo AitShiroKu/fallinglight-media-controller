@@ -2,13 +2,23 @@
  * Storage utilities — File system helpers for uploads and data persistence.
  */
 import { readdir, stat, unlink, mkdir, readFile, writeFile, exists, rename, rm } from "node:fs/promises";
-import { join, extname, resolve, basename } from "node:path";
+import { join, extname, resolve, basename, sep } from "node:path";
 
 const PROJECT_ROOT = import.meta.dir.replace(/[/\\]src[/\\]utils$/, "");
-export const UPLOADS_DIR = join(PROJECT_ROOT, "uploads");
-export const DATA_DIR = join(PROJECT_ROOT, "data");
+// FLMC_UPLOADS_DIR / FLMC_DATA_DIR let packaged installs keep user data outside /opt.
+export const UPLOADS_DIR = resolve(process.env.FLMC_UPLOADS_DIR || join(PROJECT_ROOT, "uploads"));
+export const DATA_DIR = resolve(process.env.FLMC_DATA_DIR || join(PROJECT_ROOT, "data"));
 export const SCHEDULES_FILE = join(DATA_DIR, "schedules.json");
 export const SETTINGS_FILE = join(DATA_DIR, "settings.json");
+
+const UPLOADS_PREFIX = UPLOADS_DIR.endsWith(sep) ? UPLOADS_DIR : UPLOADS_DIR + sep;
+
+/** Strict path containment check preventing prefix-bypass (e.g. uploads_evil). */
+export function isWithinUploadsDir(targetPath: string, allowRoot = true): boolean {
+  const resolved = resolve(targetPath);
+  if (allowRoot && resolved === UPLOADS_DIR) return true;
+  return resolved.startsWith(UPLOADS_PREFIX);
+}
 
 export interface AppSettings {
   defaultVolume: number;
@@ -32,14 +42,23 @@ const DEFAULT_SETTINGS: AppSettings = {
 const ALLOWED_EXTENSIONS = new Set([
   ".mp3", ".mp4", ".wav", ".flac", ".ogg", ".m4a", ".aac", ".wma",
   ".avi", ".mkv", ".webm",
+  ".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg",
 ]);
 
 const VIDEO_EXTENSIONS = new Set([
   ".mp4", ".webm", ".mkv", ".avi",
 ]);
 
+export const IMAGE_EXTENSIONS = new Set([
+  ".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg",
+]);
+
 export function isVideoFile(filename: string): boolean {
   return VIDEO_EXTENSIONS.has(extname(filename).toLowerCase());
+}
+
+export function isImageFile(filename: string): boolean {
+  return IMAGE_EXTENSIONS.has(extname(filename).toLowerCase());
 }
 
 export const isVideoPath = isVideoFile;
@@ -103,6 +122,7 @@ export interface FileInfo {
   sizeFormatted: string;
   extension: string;
   isVideo: boolean;
+  isImage: boolean;
   modifiedAt: string;
 }
 
@@ -120,13 +140,14 @@ export async function listFiles(targetFolder: string = ""): Promise<FileInfo[]> 
     const cleanFolder = sanitizeFolderName(targetFolder);
     const startDir = cleanFolder ? resolve(UPLOADS_DIR, cleanFolder) : UPLOADS_DIR;
 
-    if (!startDir.startsWith(UPLOADS_DIR) || !(await exists(startDir))) {
+    if (!isWithinUploadsDir(startDir, true) || !(await exists(startDir))) {
       return [];
     }
 
     async function walk(dir: string, currentRelFolder: string) {
       const entries = await readdir(dir, { withFileTypes: true });
       for (const entry of entries) {
+        if (entry.name === ".renditions" || entry.name === ".thumbnails") continue;
         const fullPath = join(dir, entry.name);
         if (entry.isDirectory()) {
           const nextRel = currentRelFolder ? `${currentRelFolder}/${entry.name}` : entry.name;
@@ -144,6 +165,7 @@ export async function listFiles(targetFolder: string = ""): Promise<FileInfo[]> 
               sizeFormatted: formatBytes(info.size),
               extension: ext,
               isVideo: VIDEO_EXTENSIONS.has(ext),
+              isImage: IMAGE_EXTENSIONS.has(ext),
               modifiedAt: info.mtime.toISOString(),
             });
           }
@@ -162,31 +184,41 @@ export async function listFolders(): Promise<FolderInfo[]> {
   try {
     const folders: FolderInfo[] = [];
 
-    async function scanFolders(dir: string, currentRel: string) {
+    // Single-pass bottom-up DFS: each file is stat'd at most once across the entire tree.
+    async function scanDir(dir: string, currentRel: string): Promise<{ fileCount: number; totalBytes: number }> {
       const entries = await readdir(dir, { withFileTypes: true });
+      let fileCount = 0;
+      let totalBytes = 0;
+
       for (const entry of entries) {
+        if (entry.name === ".renditions" || entry.name === ".thumbnails") continue;
+        const fullPath = join(dir, entry.name);
         if (entry.isDirectory()) {
           const folderRel = currentRel ? `${currentRel}/${entry.name}` : entry.name;
-          const fullPath = join(dir, entry.name);
-
-          // Get files inside this specific subfolder tree
-          const subFiles = await listFiles(folderRel);
-          const totalBytes = subFiles.reduce((acc, f) => acc + f.size, 0);
-
+          const sub = await scanDir(fullPath, folderRel);
           folders.push({
             name: entry.name,
             path: folderRel,
-            fileCount: subFiles.length,
-            totalSizeBytes: totalBytes,
-            totalSizeFormatted: formatBytes(totalBytes),
+            fileCount: sub.fileCount,
+            totalSizeBytes: sub.totalBytes,
+            totalSizeFormatted: formatBytes(sub.totalBytes),
           });
-
-          await scanFolders(fullPath, folderRel);
+          fileCount += sub.fileCount;
+          totalBytes += sub.totalBytes;
+        } else if (entry.isFile()) {
+          const ext = extname(entry.name).toLowerCase();
+          if (ALLOWED_EXTENSIONS.has(ext)) {
+            const info = await stat(fullPath);
+            fileCount += 1;
+            totalBytes += info.size;
+          }
         }
       }
+
+      return { fileCount, totalBytes };
     }
 
-    await scanFolders(UPLOADS_DIR, "");
+    await scanDir(UPLOADS_DIR, "");
     return folders.sort((a, b) => a.path.localeCompare(b.path));
   } catch {
     return [];
@@ -197,7 +229,7 @@ export async function createFolder(folderPath: string): Promise<boolean> {
   const safe = sanitizeFolderName(folderPath);
   if (!safe) return false;
   const targetDir = resolve(UPLOADS_DIR, safe);
-  if (!targetDir.startsWith(UPLOADS_DIR)) return false;
+  if (!isWithinUploadsDir(targetDir, false)) return false;
   await mkdir(targetDir, { recursive: true });
   return true;
 }
@@ -206,7 +238,7 @@ export async function deleteFolder(folderPath: string): Promise<boolean> {
   const safe = sanitizeFolderName(folderPath);
   if (!safe) return false;
   const targetDir = resolve(UPLOADS_DIR, safe);
-  if (!targetDir.startsWith(UPLOADS_DIR) || targetDir === UPLOADS_DIR) return false;
+  if (!isWithinUploadsDir(targetDir, false)) return false;
   try {
     await rm(targetDir, { recursive: true, force: true });
     return true;
@@ -219,7 +251,7 @@ export async function deleteFile(filePath: string): Promise<boolean> {
   const safe = sanitizeFilePath(filePath);
   if (!safe) return false;
   const fullpath = resolve(UPLOADS_DIR, safe);
-  if (!fullpath.startsWith(UPLOADS_DIR) || fullpath === UPLOADS_DIR) return false;
+  if (!isWithinUploadsDir(fullpath, false)) return false;
   try {
     await unlink(fullpath);
     return true;
@@ -234,17 +266,17 @@ export async function moveFile(sourceRelativePath: string, targetFolder: string)
   if (!safeSource) return { success: false };
 
   const sourceFile = resolve(UPLOADS_DIR, safeSource);
-  if (!sourceFile.startsWith(UPLOADS_DIR) || !(await exists(sourceFile))) {
+  if (!isWithinUploadsDir(sourceFile, false) || !(await exists(sourceFile))) {
     return { success: false };
   }
 
   const fileName = basename(sourceFile);
   const targetDir = safeTargetFolder ? resolve(UPLOADS_DIR, safeTargetFolder) : UPLOADS_DIR;
-  if (!targetDir.startsWith(UPLOADS_DIR)) return { success: false };
+  if (!isWithinUploadsDir(targetDir, true)) return { success: false };
 
   await mkdir(targetDir, { recursive: true });
   const destinationFile = resolve(targetDir, fileName);
-  if (!destinationFile.startsWith(UPLOADS_DIR)) return { success: false };
+  if (!isWithinUploadsDir(destinationFile, false)) return { success: false };
 
   await rename(sourceFile, destinationFile);
   const newRelPath = safeTargetFolder ? `${safeTargetFolder}/${fileName}` : fileName;
@@ -254,11 +286,12 @@ export async function moveFile(sourceRelativePath: string, targetFolder: string)
 export async function saveUploadedFile(file: File, folder: string = ""): Promise<string> {
   const safeFolder = sanitizeFolderName(folder);
   const targetDir = safeFolder ? resolve(UPLOADS_DIR, safeFolder) : UPLOADS_DIR;
-  if (!targetDir.startsWith(UPLOADS_DIR)) throw new Error("Invalid target directory");
+  if (!isWithinUploadsDir(targetDir, true)) throw new Error("Invalid target directory");
 
   await mkdir(targetDir, { recursive: true });
   const safeName = sanitizeFilename(file.name);
   const filepath = resolve(targetDir, safeName);
+  if (!isWithinUploadsDir(filepath, false)) throw new Error("Invalid file path");
   const buffer = await file.arrayBuffer();
   await Bun.write(filepath, buffer);
   return safeFolder ? `${safeFolder}/${safeName}` : safeName;
@@ -288,8 +321,14 @@ export async function loadSchedules(): Promise<ScheduleJob[]> {
   }
 }
 
+async function writeFileAtomic(filePath: string, content: string): Promise<void> {
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`;
+  await writeFile(tmpPath, content, "utf-8");
+  await rename(tmpPath, filePath);
+}
+
 export async function saveSchedules(jobs: ScheduleJob[]): Promise<void> {
-  await writeFile(SCHEDULES_FILE, JSON.stringify(jobs, null, 2), "utf-8");
+  await writeFileAtomic(SCHEDULES_FILE, JSON.stringify(jobs, null, 2));
 }
 
 export async function loadSettings(): Promise<AppSettings> {
@@ -302,7 +341,7 @@ export async function loadSettings(): Promise<AppSettings> {
 }
 
 export async function saveSettings(settings: AppSettings): Promise<void> {
-  await writeFile(SETTINGS_FILE, JSON.stringify(settings, null, 2), "utf-8");
+  await writeFileAtomic(SETTINGS_FILE, JSON.stringify(settings, null, 2));
 }
 
 export function generateId(): string {
@@ -312,9 +351,9 @@ export function generateId(): string {
 // ── Helpers ───────────────────────────────────────────────
 
 function formatBytes(bytes: number): string {
-  if (bytes === 0) return "0 B";
+  if (bytes <= 0) return "0 B";
   const k = 1024;
-  const sizes = ["B", "KB", "MB", "GB"];
-  const i = Math.floor(Math.log(bytes) / Math.log(k));
+  const sizes = ["B", "KB", "MB", "GB", "TB"];
+  const i = Math.min(Math.floor(Math.log(bytes) / Math.log(k)), sizes.length - 1);
   return (bytes / Math.pow(k, i)).toFixed(1) + " " + sizes[i];
 }

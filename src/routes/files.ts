@@ -2,7 +2,6 @@
  * File Routes — Upload, download, list, and delete media files (audio & video).
  */
 import { Elysia, t } from "elysia";
-import { join } from "node:path";
 import { authGuard, requireAuth } from "../middleware/auth-guard";
 import {
   listFiles,
@@ -13,8 +12,8 @@ import {
   moveFile,
   saveUploadedFile,
   isAllowedExtension,
-  sanitizeFolderName,
 } from "../utils/storage";
+import { getVideoThumbnailPath } from "../utils/transcoder";
 
 export const fileRoutes = requireAuth(
   new Elysia({ prefix: "/api/files" }).use(authGuard),
@@ -23,13 +22,29 @@ export const fileRoutes = requireAuth(
   // GET /api/files — List files and folders
   .get("/", async ({ query }) => {
     const folder = (query?.folder as string) || "";
-    const files = await listFiles(folder);
-    const folders = await listFolders();
+    const [files, folders] = await Promise.all([listFiles(folder), listFolders()]);
     return { files, folders };
   }, {
     query: t.Optional(t.Object({
       folder: t.Optional(t.String()),
     })),
+  })
+
+  // GET /api/files/thumbnail?path=... — Serve cached video frame thumbnail
+  .get("/thumbnail", async ({ query, set }) => {
+    const relPath = query?.path || "";
+    const thumbPath = await getVideoThumbnailPath(relPath);
+    if (!thumbPath) {
+      set.status = 404;
+      return { error: "Thumbnail unavailable" };
+    }
+    set.headers["content-type"] = "image/jpeg";
+    set.headers["cache-control"] = "private, max-age=86400";
+    return Bun.file(thumbPath);
+  }, {
+    query: t.Object({
+      path: t.String(),
+    }),
   })
 
   // POST /api/files/upload — Upload media file(s) into root or specific folder
@@ -47,10 +62,14 @@ export const fileRoutes = requireAuth(
     const results: string[] = [];
 
     for (const f of files) {
+      if (!f || typeof f.name !== "string") {
+        set.status = 400;
+        return { error: "Invalid file payload" };
+      }
       if (!isAllowedExtension(f.name)) {
         set.status = 400;
         return {
-          error: `File type not allowed: ${f.name}. Supported: mp3, mp4, wav, flac, ogg, m4a, aac, wma, avi, mkv, webm`,
+          error: `File type not allowed: ${f.name}. Supported: mp3, mp4, wav, flac, ogg, m4a, aac, wma, avi, mkv, webm, png, jpg, jpeg, webp, gif, svg`,
         };
       }
 

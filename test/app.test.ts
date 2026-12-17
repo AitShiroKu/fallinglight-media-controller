@@ -5,13 +5,18 @@ import { fileRoutes } from "../src/routes/files";
 import { schedulerRoutes } from "../src/routes/scheduler";
 import { settingsRoutes } from "../src/routes/settings";
 import { streamingRoutes } from "../src/routes/streaming";
-import { youtubeRoutes } from "../src/routes/youtube";
-import { createSessionToken, isValidToken } from "../src/middleware/auth-guard";
+import { youtubeRoutes, parseSearchResults, SEARCH_MAX_QUERY } from "../src/routes/youtube";
+import { createSessionToken, isValidToken, safeEqual } from "../src/middleware/auth-guard";
 import {
   sanitizeFilename,
   sanitizeFolderName,
   isAllowedExtension,
   isVideoFile,
+  isImageFile,
+  isWithinUploadsDir,
+  listFolders,
+  listFiles,
+  UPLOADS_DIR,
   initStorage,
   loadSchedules,
   saveSchedules,
@@ -53,6 +58,12 @@ describe("Storage Utilities", () => {
     expect(isAllowedExtension("test.flac")).toBe(true);
     expect(isAllowedExtension("test.mp4")).toBe(true);
     expect(isAllowedExtension("test.webm")).toBe(true);
+    expect(isAllowedExtension("slide.png")).toBe(true);
+    expect(isAllowedExtension("photo.jpg")).toBe(true);
+    expect(isAllowedExtension("photo.jpeg")).toBe(true);
+    expect(isAllowedExtension("banner.webp")).toBe(true);
+    expect(isAllowedExtension("anim.gif")).toBe(true);
+    expect(isAllowedExtension("logo.svg")).toBe(true);
     expect(isAllowedExtension("test.exe")).toBe(false);
     expect(isAllowedExtension("test.php")).toBe(false);
     expect(isAllowedExtension("test.js")).toBe(false);
@@ -66,6 +77,19 @@ describe("Storage Utilities", () => {
     expect(isVideoFile("song.mp3")).toBe(false);
     expect(isVideoFile("bell.wav")).toBe(false);
     expect(isVideoFile("audio.flac")).toBe(false);
+    expect(isVideoFile("slide.png")).toBe(false);
+  });
+
+  it("identifies image media files correctly", () => {
+    expect(isImageFile("slide.png")).toBe(true);
+    expect(isImageFile("photo.jpg")).toBe(true);
+    expect(isImageFile("photo.JPEG")).toBe(true);
+    expect(isImageFile("banner.webp")).toBe(true);
+    expect(isImageFile("anim.gif")).toBe(true);
+    expect(isImageFile("logo.svg")).toBe(true);
+    expect(isImageFile("video.mp4")).toBe(false);
+    expect(isImageFile("song.mp3")).toBe(false);
+    expect(isImageFile("notes.txt")).toBe(false);
   });
 });
 
@@ -292,6 +316,75 @@ describe("Folder Management API", () => {
     }));
     expect(res.status).toBe(400);
   });
+
+  it("uploads, lists with isImage=true, and deletes a .png image file", async () => {
+    const filename = `test-slide-${Date.now()}.png`;
+    // Minimal valid 1x1 PNG bytes
+    const pngBytes = new Uint8Array([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+      0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+      0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+      0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89,
+    ]);
+    const formData = new FormData();
+    formData.append("file", new File([pngBytes], filename, { type: "image/png" }));
+
+    try {
+      const uploadRes = await app.handle(new Request("http://localhost/api/files/upload", {
+        method: "POST",
+        headers: { Cookie: sessionCookie },
+        body: formData,
+      }));
+      expect(uploadRes.status).toBe(200);
+      const uploadData = await uploadRes.json();
+      expect(uploadData.success).toBe(true);
+      expect(uploadData.files).toContain(filename);
+
+      const listRes = await app.handle(new Request("http://localhost/api/files", {
+        headers: { Cookie: sessionCookie },
+      }));
+      expect(listRes.status).toBe(200);
+      const listData = await listRes.json();
+      const uploaded = listData.files.find((f: any) => f.name === filename);
+      expect(uploaded).toBeDefined();
+      expect(uploaded.isImage).toBe(true);
+      expect(uploaded.isVideo).toBe(false);
+      expect(uploaded.extension).toBe(".png");
+    } finally {
+      await app.handle(new Request(`http://localhost/api/files/${encodeURIComponent(filename)}`, {
+        method: "DELETE",
+        headers: { Cookie: sessionCookie },
+      }));
+    }
+  });
+
+  it("serves uploaded .svg with nosniff and sandbox CSP headers", async () => {
+    const { app: mainApp } = await import("../src/index");
+    const filename = `test-vector-${Date.now()}.svg`;
+    const svgContent = '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"></svg>';
+    const formData = new FormData();
+    formData.append("file", new File([svgContent], filename, { type: "image/svg+xml" }));
+
+    try {
+      const uploadRes = await mainApp.handle(new Request("http://localhost/api/files/upload", {
+        method: "POST",
+        headers: { Cookie: sessionCookie },
+        body: formData,
+      }));
+      expect(uploadRes.status).toBe(200);
+
+      const getRes = await mainApp.handle(new Request(`http://localhost/uploads/${encodeURIComponent(filename)}`));
+      expect(getRes.status).toBe(200);
+      expect(getRes.headers.get("content-type")).toContain("image/svg+xml");
+      expect(getRes.headers.get("x-content-type-options")).toBe("nosniff");
+      expect(getRes.headers.get("content-security-policy")).toContain("sandbox");
+    } finally {
+      await mainApp.handle(new Request(`http://localhost/api/files/${encodeURIComponent(filename)}`, {
+        method: "DELETE",
+        headers: { Cookie: sessionCookie },
+      }));
+    }
+  });
 });
 
 describe("Stream Endpoints (/stream, /stream/audio, /stream/video)", () => {
@@ -445,6 +538,76 @@ describe("YouTube Downloader & Format Selector API", () => {
     const progData = await progRes.json();
     expect(typeof progData.status).toBe("string");
     expect(progData.format).toBe("mp4");
+  });
+});
+
+describe("YouTube Browser search", () => {
+  const app = new Elysia().use(authRoutes).use(youtubeRoutes);
+  let cookie = "";
+
+  beforeAll(async () => {
+    const res = await app.handle(new Request("http://localhost/api/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: "admin", password: "cptw@2468" }),
+    }));
+    const m = (res.headers.get("set-cookie") || "").match(/session=([^;]+)/);
+    if (m) cookie = `session=${m[1]}`;
+  });
+
+  it("parses yt-dlp flat-playlist JSON and skips non-video entries", () => {
+    const raw = "[warning] noise\n" + JSON.stringify({
+      entries: [
+        { id: "jNQXAC9IVRw", title: "Me at the zoo", channel: "jawed", duration: 19 },
+        { id: "rFZHOHl-L8A", title: "radio", uploader: "Lofi Girl", duration: null, live_status: "is_live" },
+        { id: "UCSJ4gkVC6NrvII8umztf0Ow", title: "a channel" },
+      ],
+    });
+    const r = parseSearchResults(raw);
+    expect(r.length).toBe(2);
+    expect(r[0]).toEqual({
+      id: "jNQXAC9IVRw",
+      title: "Me at the zoo",
+      channel: "jawed",
+      duration: 19,
+      thumbnail: "https://i.ytimg.com/vi/jNQXAC9IVRw/mqdefault.jpg",
+      url: "https://www.youtube.com/watch?v=jNQXAC9IVRw",
+      isLive: false,
+    });
+    expect(r[1].channel).toBe("Lofi Girl");
+    expect(r[1].isLive).toBe(true);
+  });
+
+  it("returns an empty list for invalid output", () => {
+    expect(parseSearchResults("")).toEqual([]);
+    expect(parseSearchResults("{not json")).toEqual([]);
+  });
+
+  it("rejects unauthenticated search", async () => {
+    const res = await app.handle(new Request("http://localhost/api/youtube/search?q=test"));
+    expect(res.status).toBe(401);
+  });
+
+  it("rejects empty and too-long queries", async () => {
+    const empty = await app.handle(new Request("http://localhost/api/youtube/search?q=", { headers: { Cookie: cookie } }));
+    expect(empty.status).toBe(400);
+    const long = "a".repeat(SEARCH_MAX_QUERY + 1);
+    const tooLong = await app.handle(new Request(`http://localhost/api/youtube/search?q=${long}`, { headers: { Cookie: cookie } }));
+    expect(tooLong.status).toBe(400);
+  });
+
+  it("ships YouTubeBrowser UI wired into FileManager with locale strings", async () => {
+    const comp = await Bun.file("frontend/src/components/YouTubeBrowser.tsx").text();
+    expect(comp).toContain("/api/youtube/search");
+    expect(comp).toContain('id="youtube-browser"');
+    const fm = await Bun.file("frontend/src/components/FileManager.tsx").text();
+    expect(fm).toContain("<YouTubeBrowser />");
+    for (const lang of ["en", "th"]) {
+      const d = JSON.parse(await Bun.file(`frontend/src/locales/${lang}.json`).text());
+      for (const k of ["ytb_title", "ytb_placeholder", "ytb_btn_search", "ytb_queue", "ytb_notice"]) {
+        expect(d[k]).toBeDefined();
+      }
+    }
   });
 });
 
@@ -1711,6 +1874,134 @@ describe("Streaming Room Auto-Attachment & Standby Receiver Pool", () => {
     });
   });
 });
+
+describe("Security, Performance & Bug-Fix Regressions", () => {
+  it("prevents path-traversal prefix bypass (e.g. uploads_evil) via isWithinUploadsDir", () => {
+    expect(isWithinUploadsDir(UPLOADS_DIR, true)).toBe(true);
+    expect(isWithinUploadsDir(UPLOADS_DIR, false)).toBe(false);
+    expect(isWithinUploadsDir(path.join(UPLOADS_DIR, "sub", "track.mp3"), false)).toBe(true);
+    expect(isWithinUploadsDir(`${UPLOADS_DIR}_evil/secret.mp3`, true)).toBe(false);
+    expect(isWithinUploadsDir(`${UPLOADS_DIR}_evil/secret.mp3`, false)).toBe(false);
+    expect(isWithinUploadsDir(path.resolve(UPLOADS_DIR, "..", "package.json"), true)).toBe(false);
+  });
+
+  it("single-pass listFolders aggregates nested folder counts/sizes and excludes .renditions", async () => {
+    const testRoot = path.join(UPLOADS_DIR, "__opt_test_tree");
+    const nestedDir = path.join(testRoot, "nested");
+    const renditionsDir = path.join(UPLOADS_DIR, ".renditions");
+    fs.mkdirSync(nestedDir, { recursive: true });
+    fs.mkdirSync(renditionsDir, { recursive: true });
+
+    const rootFile = path.join(testRoot, "a.mp3");
+    const nestedFile = path.join(nestedDir, "b.mp4");
+    const cachedRendition = path.join(renditionsDir, "cached_720p.mp4");
+    fs.writeFileSync(rootFile, "12345");
+    fs.writeFileSync(nestedFile, "1234567890");
+    fs.writeFileSync(cachedRendition, "cacheddata");
+
+    try {
+      const folders = await listFolders();
+      const parent = folders.find((f) => f.path === "__opt_test_tree");
+      const child = folders.find((f) => f.path === "__opt_test_tree/nested");
+      const hidden = folders.find((f) => f.path === ".renditions");
+
+      expect(parent).toBeDefined();
+      expect(parent!.fileCount).toBe(2);
+      expect(parent!.totalSizeBytes).toBe(15);
+
+      expect(child).toBeDefined();
+      expect(child!.fileCount).toBe(1);
+      expect(child!.totalSizeBytes).toBe(10);
+
+      expect(hidden).toBeUndefined();
+
+      const files = await listFiles("");
+      expect(files.some((f) => f.path.startsWith(".renditions"))).toBe(false);
+    } finally {
+      fs.rmSync(testRoot, { recursive: true, force: true });
+      fs.rmSync(cachedRendition, { force: true });
+    }
+  });
+
+  it("returns accurate mimeType on RenditionResult for original video files", async () => {
+    const tmpMp4 = path.join(UPLOADS_DIR, "__opt_mime_test.mp4");
+    const tmpWebm = path.join(UPLOADS_DIR, "__opt_mime_test.webm");
+    fs.writeFileSync(tmpMp4, "fake-mp4");
+    fs.writeFileSync(tmpWebm, "fake-webm");
+    try {
+      const resMp4 = await getVideoRenditionPath("__opt_mime_test.mp4", "original");
+      const resWebm = await getVideoRenditionPath("__opt_mime_test.webm", "original");
+      expect(resMp4?.mimeType).toBe("video/mp4");
+      expect(resWebm?.mimeType).toBe("video/webm");
+    } finally {
+      fs.rmSync(tmpMp4, { force: true });
+      fs.rmSync(tmpWebm, { force: true });
+    }
+  });
+
+  it("performs constant-time comparison with safeEqual", () => {
+    expect(safeEqual("secret-token-123", "secret-token-123")).toBe(true);
+    expect(safeEqual("secret-token-123", "secret-token-124")).toBe(false);
+    expect(safeEqual("short", "much-longer-string")).toBe(false);
+    expect(safeEqual("", "")).toBe(true);
+  });
+
+  it("verifies streaming.ts uses isSocketAlive in relayToController and /clean-dead", () => {
+    const code = fs.readFileSync(path.resolve(process.cwd(), "src/routes/streaming.ts"), "utf-8");
+    expect(code).not.toContain("activeRoom.controllerWs.readyState === 1");
+    expect(code).toContain("isSocketAlive(activeRoom.controllerWs)");
+  });
+
+  it("verifies scheduler-daemon.ts sends receiver-compatible level on volume broadcast", () => {
+    const code = fs.readFileSync(path.resolve(process.cwd(), "src/services/scheduler-daemon.ts"), "utf-8");
+    expect(code).toContain("level: targetVol");
+  });
+
+  it("verifies frontend performance & leak fixes in AudioEngine, PlaylistDeck, and FileManager", () => {
+    const audioCode = fs.readFileSync(path.resolve(process.cwd(), "frontend/src/services/audio-engine.ts"), "utf-8");
+    expect(audioCode).toContain("mediaSourceMap = new WeakMap");
+    expect(audioCode).toContain("removeEventListener('ended', this.handleVideoEnded)");
+    expect(audioCode).toContain("lastVuWasZero");
+    expect(audioCode).toContain("cancelFadeTimeout");
+
+    const playlistCode = fs.readFileSync(path.resolve(process.cwd(), "frontend/src/components/PlaylistDeck.tsx"), "utf-8");
+    expect(playlistCode).toContain("usePlayerStore((s) => s.isPlaying)");
+    expect(playlistCode).not.toContain("= usePlayerStore();");
+
+    const fileMgrCode = fs.readFileSync(path.resolve(process.cwd(), "frontend/src/components/FileManager.tsx"), "utf-8");
+    expect(fileMgrCode).toContain("usePlayerStore((s) => s.currentTrack)");
+    expect(fileMgrCode).not.toContain("= usePlayerStore();");
+  });
+
+  it("excludes .thumbnails from listFiles/listFolders and protects /api/files/thumbnail", async () => {
+    const thumbsDir = path.join(UPLOADS_DIR, ".thumbnails");
+    fs.mkdirSync(thumbsDir, { recursive: true });
+    const dummyThumb = path.join(thumbsDir, "dummy.jpg");
+    fs.writeFileSync(dummyThumb, "not-a-jpeg");
+
+    try {
+      const folders = await listFolders();
+      expect(folders.some((f) => f.path === ".thumbnails")).toBe(false);
+      const files = await listFiles("");
+      expect(files.some((f) => f.path.startsWith(".thumbnails"))).toBe(false);
+
+      const app = new Elysia().use(fileRoutes);
+      const unauthRes = await app.handle(new Request("http://localhost/api/files/thumbnail?path=test.mp4"));
+      expect(unauthRes.status).toBe(401);
+
+      const token = await createSessionToken();
+      const missingRes = await app.handle(
+        new Request("http://localhost/api/files/thumbnail?path=../../etc/passwd.mp4", {
+          headers: { cookie: `session=${token}` },
+        })
+      );
+      expect(missingRes.status).toBe(404);
+    } finally {
+      fs.rmSync(dummyThumb, { force: true });
+    }
+  });
+});
+
 
 
 
