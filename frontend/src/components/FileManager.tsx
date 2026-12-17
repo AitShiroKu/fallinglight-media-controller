@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
-import { useFileStore, FileItem, FolderItem } from '../stores/useFileStore';
+import { useFileStore, FileItem } from '../stores/useFileStore';
 import { usePlaylistStore } from '../stores/usePlaylistStore';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { useSwitcherStore } from '../stores/useSwitcherStore';
@@ -9,6 +9,12 @@ import CreateFolderModal from './CreateFolderModal';
 import MoveFileModal from './MoveFileModal';
 import YouTubeDownloader from './YouTubeDownloader';
 import YouTubeBrowser from './YouTubeBrowser';
+import FilePreviewModal, {
+  getMediaCategory,
+  getFileUrl,
+  getExtensionLabel,
+  MediaCategory,
+} from './FilePreviewModal';
 import {
   Folder,
   FolderPlus,
@@ -32,20 +38,31 @@ import {
   RefreshCw,
   X,
   Download,
-  Sparkles,
+  LayoutGrid,
+  List,
+  ArrowUpDown,
+  RotateCcw,
 } from 'lucide-react';
 
-const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg']);
+type MediaFilter = 'all' | MediaCategory;
+type SortOption = 'name' | 'newest' | 'largest' | 'type';
+type ViewMode = 'grid' | 'list';
 
-function isImageFileItem(file: FileItem): boolean {
-  return Boolean(file.isImage) || IMAGE_EXTENSIONS.has((file.extension || '').toLowerCase());
+const VIEW_MODE_STORAGE_KEY = 'fl_file_explorer_view';
+
+function getInitialViewMode(): ViewMode {
+  try {
+    const saved = localStorage.getItem(VIEW_MODE_STORAGE_KEY);
+    if (saved === 'grid' || saved === 'list') return saved;
+  } catch {}
+  return 'grid';
 }
 
 interface FileManagerProps {
   onNavigateToPlayer?: () => void;
 }
 
-export default function FileManager({ onNavigateToPlayer }: FileManagerProps = {}) {
+export default function FileManager({ onNavigateToPlayer: _onNavigateToPlayer }: FileManagerProps = {}) {
   const {
     files,
     folders,
@@ -71,17 +88,24 @@ export default function FileManager({ onNavigateToPlayer }: FileManagerProps = {
   const playFile = usePlaylistStore((s) => s.playFile);
   const addMediaSource = useSwitcherStore((s) => s.addMediaSource);
 
-  // Fine-grained selectors so currentTime ticks do not re-render the file table
+  // Fine-grained selectors so currentTime ticks do not re-render the file list
   const currentTrack = usePlayerStore((s) => s.currentTrack);
   const isPlaying = usePlayerStore((s) => s.isPlaying);
   const togglePlay = usePlayerStore((s) => s.togglePlay);
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
+  const l = (en: string, th: string) => (lang === 'th' ? th : en);
 
-  // Modals
+  // Explorer View, Filter & Sort State
+  const [mediaFilter, setMediaFilter] = useState<MediaFilter>('all');
+  const [sortBy, setSortBy] = useState<SortOption>('name');
+  const [viewMode, setViewMode] = useState<ViewMode>(getInitialViewMode);
+
+  // Modals & Transient Feedback
   const [isCreateFolderOpen, setIsCreateFolderOpen] = useState(false);
   const [movingFilePath, setMovingFilePath] = useState<string | null>(null);
-  const [previewImage, setPreviewImage] = useState<FileItem | null>(null);
+  const [previewFile, setPreviewFile] = useState<FileItem | null>(null);
   const [addedSlidePath, setAddedSlidePath] = useState<string | null>(null);
+  const [addedPlaylistPath, setAddedPlaylistPath] = useState<string | null>(null);
 
   // Responsive Panels State
   const [isFoldersCollapsed, setIsFoldersCollapsed] = useState(false);
@@ -99,14 +123,26 @@ export default function FileManager({ onNavigateToPlayer }: FileManagerProps = {
     loadFiles();
   }, [loadFiles]);
 
+  // Keep previewFile in sync if deleted externally
+  useEffect(() => {
+    if (previewFile && !files.some((f) => f.path === previewFile.path)) {
+      setPreviewFile(null);
+    }
+  }, [files, previewFile]);
+
+  const handleSetViewMode = (mode: ViewMode) => {
+    setViewMode(mode);
+    try {
+      localStorage.setItem(VIEW_MODE_STORAGE_KEY, mode);
+    } catch {}
+  };
+
   // Filter folders: direct children of currentFolder
   const currentFolders = useMemo(() => {
     return folders.filter((f) => {
       if (!currentFolder) {
-        // Root: show folders with no '/'
         return !f.path.includes('/');
       }
-      // Subfolder: must start with currentFolder + '/', and not have further slashes
       if (f.path.startsWith(currentFolder + '/')) {
         const rest = f.path.slice(currentFolder.length + 1);
         return !rest.includes('/');
@@ -115,18 +151,62 @@ export default function FileManager({ onNavigateToPlayer }: FileManagerProps = {
     });
   }, [folders, currentFolder]);
 
-  // Filter files:
-  // If searchQuery is present: match across all files
-  // If no searchQuery: match files belonging directly to currentFolder
-  const displayedFiles = useMemo(() => {
+  // Step 1: Scope files by search query (global) or currentFolder
+  const scopedFiles = useMemo(() => {
     const searchLower = searchQuery.trim().toLowerCase();
     return files.filter((f) => {
       if (searchLower) {
-        return f.name.toLowerCase().includes(searchLower) || f.path.toLowerCase().includes(searchLower);
+        return (
+          f.name.toLowerCase().includes(searchLower) ||
+          f.path.toLowerCase().includes(searchLower) ||
+          (f.folder || '').toLowerCase().includes(searchLower)
+        );
       }
       return f.folder === currentFolder;
     });
   }, [files, searchQuery, currentFolder]);
+
+  // Live item counts per media category within current scope
+  const categoryCounts = useMemo(() => {
+    const counts = { all: scopedFiles.length, audio: 0, video: 0, image: 0 };
+    for (const f of scopedFiles) {
+      counts[getMediaCategory(f)] += 1;
+    }
+    return counts;
+  }, [scopedFiles]);
+
+  // Step 2: Apply media category filter + sorting
+  const displayedFiles = useMemo(() => {
+    const filtered =
+      mediaFilter === 'all'
+        ? scopedFiles
+        : scopedFiles.filter((f) => getMediaCategory(f) === mediaFilter);
+
+    const sorted = [...filtered];
+    sorted.sort((a, b) => {
+      switch (sortBy) {
+        case 'newest': {
+          const timeA = Date.parse(a.modifiedAt || '') || 0;
+          const timeB = Date.parse(b.modifiedAt || '') || 0;
+          return timeB - timeA;
+        }
+        case 'largest':
+          return (b.size || 0) - (a.size || 0);
+        case 'type': {
+          const catOrder: Record<MediaCategory, number> = { image: 0, video: 1, audio: 2 };
+          const catDiff = catOrder[getMediaCategory(a)] - catOrder[getMediaCategory(b)];
+          if (catDiff !== 0) return catDiff;
+          const extDiff = (a.extension || '').localeCompare(b.extension || '');
+          if (extDiff !== 0) return extDiff;
+          return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
+        }
+        case 'name':
+        default:
+          return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
+      }
+    });
+    return sorted;
+  }, [scopedFiles, mediaFilter, sortBy]);
 
   // Breadcrumbs
   const breadcrumbSegments = currentFolder ? currentFolder.split('/') : [];
@@ -155,13 +235,20 @@ export default function FileManager({ onNavigateToPlayer }: FileManagerProps = {
   };
 
   const handleQuickPlay = async (file: FileItem) => {
-    if (isImageFileItem(file)) {
-      setPreviewImage(file);
+    if (getMediaCategory(file) === 'image') {
+      setPreviewFile(file);
       return;
     }
-    // Synchronously unlock AudioContext within the user gesture event
     audioEngine.resumeContext();
     await playFile(file.path);
+  };
+
+  const handleAddToPlaylist = (file: FileItem) => {
+    addTrack(file.path, 1, true);
+    setAddedPlaylistPath(file.path);
+    setTimeout(() => {
+      setAddedPlaylistPath((prev) => (prev === file.path ? null : prev));
+    }, 1600);
   };
 
   const handleAddImageToSwitcher = async (file: FileItem) => {
@@ -175,7 +262,6 @@ export default function FileManager({ onNavigateToPlayer }: FileManagerProps = {
   };
 
   const handlePlayFolder = async (folderPath: string) => {
-    // Synchronously unlock AudioContext within the user gesture event
     audioEngine.resumeContext();
     await playFolder(folderPath);
   };
@@ -191,6 +277,39 @@ export default function FileManager({ onNavigateToPlayer }: FileManagerProps = {
       await deleteFolder(folderPath);
     }
   };
+
+  const isTrackCurrent = (file: FileItem) => {
+    if (getMediaCategory(file) === 'image' || !currentTrack) return false;
+    return (
+      currentTrack.title === file.name ||
+      currentTrack.url.endsWith('/' + encodeURIComponent(file.name)) ||
+      currentTrack.url.endsWith('/' + file.path.split('/').map(encodeURIComponent).join('/'))
+    );
+  };
+
+  const filterPills: { id: MediaFilter; label: string; count: number; icon?: React.ReactNode }[] = [
+    { id: 'all', label: l('All', 'ทั้งหมด'), count: categoryCounts.all },
+    {
+      id: 'audio',
+      label: l('Audio', 'เสียง'),
+      count: categoryCounts.audio,
+      icon: <Music className="w-3 h-3 text-accent" />,
+    },
+    {
+      id: 'video',
+      label: l('Video', 'วิดีโอ'),
+      count: categoryCounts.video,
+      icon: <VideoIcon className="w-3 h-3 text-indigo-400" />,
+    },
+    {
+      id: 'image',
+      label: l('Images', 'รูปภาพ'),
+      count: categoryCounts.image,
+      icon: <ImageIcon className="w-3 h-3 text-pink-400" />,
+    },
+  ];
+
+  const hasActiveFilters = Boolean(searchQuery.trim()) || mediaFilter !== 'all';
 
   return (
     <div
@@ -245,66 +364,16 @@ export default function FileManager({ onNavigateToPlayer }: FileManagerProps = {
         onClose={() => setMovingFilePath(null)}
       />
 
-      {/* Image Preview Modal */}
-      {previewImage && (
-        <div
-          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
-          onClick={() => setPreviewImage(null)}
-        >
-          <div
-            className="bg-dark-800 border border-dark-500 rounded-2xl max-w-3xl w-full max-h-[85vh] flex flex-col overflow-hidden shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="px-4 py-3 border-b border-dark-600 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <ImageIcon className="w-4 h-4 text-pink-400 shrink-0" />
-                <span className="text-sm font-bold text-white truncate">{previewImage.name}</span>
-                <span className="text-[10px] font-mono text-muted shrink-0">
-                  {previewImage.sizeFormatted}
-                </span>
-              </div>
-              <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  onClick={() => handleAddImageToSwitcher(previewImage)}
-                  className="px-2.5 py-1.5 rounded-xl bg-pink-500/20 hover:bg-pink-500/30 border border-pink-500/40 text-pink-300 text-xs font-semibold flex items-center gap-1.5 transition"
-                >
-                  {addedSlidePath === previewImage.path ? (
-                    <Check className="w-3.5 h-3.5 text-emerald-400" />
-                  ) : (
-                    <Tv className="w-3.5 h-3.5" />
-                  )}
-                  <span>
-                    {addedSlidePath === previewImage.path
-                      ? t('switcher_added_to_studio')
-                      : t('btn_add_to_switcher')}
-                  </span>
-                </button>
-                <a
-                  href={`/uploads/${previewImage.path.split('/').map(encodeURIComponent).join('/')}`}
-                  download={previewImage.name}
-                  className="p-1.5 rounded-xl bg-dark-700 hover:bg-sky-500/20 text-muted hover:text-sky-400 transition"
-                  title={t('btn_download_file') || 'Download File'}
-                >
-                  <Download className="w-4 h-4" />
-                </a>
-                <button
-                  onClick={() => setPreviewImage(null)}
-                  className="p-1.5 rounded-xl hover:bg-dark-700 text-muted hover:text-white transition"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-            <div className="p-4 flex items-center justify-center bg-dark-950/90 overflow-auto flex-1">
-              <img
-                src={`/uploads/${previewImage.path.split('/').map(encodeURIComponent).join('/')}`}
-                alt={previewImage.name}
-                className="max-w-full max-h-[68vh] object-contain rounded-lg"
-              />
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Rich File Preview Modal (Images, Videos, Audio + Keyboard Navigation) */}
+      <FilePreviewModal
+        file={previewFile}
+        files={displayedFiles}
+        onSelectFile={setPreviewFile}
+        onClose={() => setPreviewFile(null)}
+        onAddToPlaylist={handleAddToPlaylist}
+        onAddToSwitcher={handleAddImageToSwitcher}
+        addedSlidePath={addedSlidePath}
+      />
 
       {/* Hidden File Input */}
       <input
@@ -316,11 +385,10 @@ export default function FileManager({ onNavigateToPlayer }: FileManagerProps = {
         accept="audio/*,video/*,image/png,image/jpeg,image/webp,image/gif,image/svg+xml,.mp3,.mp4,.wav,.flac,.ogg,.m4a,.aac,.wma,.avi,.mkv,.webm,.png,.jpg,.jpeg,.webp,.gif,.svg"
       />
 
-      {/* Top Header & Breadcrumbs Toolbar — Single Consolidated Responsive Bar */}
+      {/* Top Header & Breadcrumbs Toolbar */}
       <div className="bg-dark-800/80 border border-dark-500/80 rounded-2xl p-2.5 sm:p-3 flex flex-wrap items-center justify-between gap-2.5 shadow-lg shrink-0">
-        {/* Left: Breadcrumbs Navigation with Drop Target Support & Scope Indicator */}
-        <div className="flex items-center gap-1.5 flex-wrap text-xs min-w-0">
-          {/* Root Breadcrumb */}
+        {/* Left: Breadcrumbs Navigation with Drop Target Support */}
+        <div className="flex items-center gap-1 flex-wrap text-xs min-w-0">
           <button
             onClick={() => handleBreadcrumbClick(-1)}
             onDragOver={(e) => {
@@ -335,7 +403,7 @@ export default function FileManager({ onNavigateToPlayer }: FileManagerProps = {
               e.preventDefault();
               handleDropOnFolder('');
             }}
-            className={`touch-btn flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl font-semibold transition ${
+            className={`touch-btn flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl font-semibold transition cursor-pointer ${
               currentFolder === ''
                 ? 'bg-accent/20 text-accent border border-accent/40 shadow-sm'
                 : 'text-gray-300 hover:bg-dark-700/60 hover:text-white border border-transparent'
@@ -343,10 +411,9 @@ export default function FileManager({ onNavigateToPlayer }: FileManagerProps = {
             title={t('drop_on_root_hint')}
           >
             <Home className="w-3.5 h-3.5" />
-            <span>{t('folder_root')}</span>
+            <span>{l('All Files', 'ไฟล์ทั้งหมด')}</span>
           </button>
 
-          {/* Subfolder Breadcrumb Segments */}
           {breadcrumbSegments.map((segment, idx) => {
             const fullSubpath = breadcrumbSegments.slice(0, idx + 1).join('/');
             const isLast = idx === breadcrumbSegments.length - 1;
@@ -369,7 +436,7 @@ export default function FileManager({ onNavigateToPlayer }: FileManagerProps = {
                     e.preventDefault();
                     handleDropOnFolder(fullSubpath);
                   }}
-                  className={`touch-btn flex items-center gap-1 px-2.5 py-1.5 rounded-xl font-semibold transition ${
+                  className={`touch-btn flex items-center gap-1 px-2.5 py-1.5 rounded-xl font-semibold transition cursor-pointer ${
                     isLast
                       ? 'bg-accent/20 text-accent border border-accent/40 shadow-sm'
                       : 'text-gray-300 hover:bg-dark-700/60 hover:text-white border border-transparent'
@@ -382,59 +449,60 @@ export default function FileManager({ onNavigateToPlayer }: FileManagerProps = {
               </React.Fragment>
             );
           })}
-
-          {/* Scope Badge */}
-          <span className="hidden sm:inline-flex items-center text-[10px] font-mono text-accent font-semibold bg-dark-900/90 px-2 py-0.5 rounded-md border border-dark-600/50 ml-0.5">
-            {currentFolder ? `/${currentFolder}` : '(Root)'}
-          </span>
         </div>
 
-        {/* Center: Compact Search Input */}
-        <div className="relative flex-1 min-w-[160px] max-w-xs sm:max-w-sm">
-          <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-dark-500" />
+        {/* Center: Instant Search Input with Clear Button & Match Count */}
+        <div className="relative flex-1 min-w-[180px] max-w-sm">
+          <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-muted pointer-events-none" />
           <input
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder={t('search_files_placeholder')}
-            className="w-full bg-dark-900/90 border border-dark-600/70 rounded-xl pl-8 pr-8 py-1.5 text-xs text-white placeholder-dark-500 focus:border-accent focus:outline-none transition"
+            placeholder={l('Search by filename or folder...', 'ค้นหาชื่อไฟล์หรือโฟลเดอร์...')}
+            className={`w-full bg-dark-900/90 border border-dark-600/80 rounded-xl pl-8 py-1.5 text-xs text-white placeholder-dark-500 focus:border-accent focus:outline-none transition ${
+              searchQuery ? 'pr-24' : 'pr-3'
+            }`}
           />
           {searchQuery && (
-            <button
-              onClick={() => setSearchQuery('')}
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted hover:text-white p-0.5 rounded"
-            >
-              <X className="w-3 h-3" />
-            </button>
+            <div className="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-1.5">
+              <span className="text-[10px] font-mono font-semibold text-accent bg-accent/15 border border-accent/30 px-1.5 py-0.5 rounded-md">
+                {displayedFiles.length} {l('found', 'รายการ')}
+              </span>
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                className="text-muted hover:text-white p-0.5 rounded-md hover:bg-dark-700 transition cursor-pointer"
+                title={l('Clear search', 'ล้างคำค้นหา')}
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
           )}
         </div>
 
         {/* Right: Actions Group */}
         <div className="flex items-center gap-1.5 shrink-0">
-          {/* Create Folder */}
           <button
             onClick={() => setIsCreateFolderOpen(true)}
-            className="touch-btn min-h-[32px] px-2.5 py-1.5 rounded-xl bg-dark-700 hover:bg-dark-600 border border-dark-500 text-xs font-semibold text-gray-200 flex items-center gap-1.5 transition active:scale-95"
+            className="touch-btn min-h-[32px] px-2.5 py-1.5 rounded-xl bg-dark-700 hover:bg-dark-600 border border-dark-500 text-xs font-semibold text-gray-200 flex items-center gap-1.5 transition active:scale-95 cursor-pointer"
             title={t('btn_new_folder')}
           >
             <FolderPlus className="w-3.5 h-3.5 text-accent" />
             <span className="hidden md:inline">{t('btn_new_folder')}</span>
           </button>
 
-          {/* Upload Button */}
           <button
             onClick={() => fileInputRef.current?.click()}
-            className="touch-btn min-h-[32px] px-3 py-1.5 rounded-xl bg-accent hover:bg-accent-light text-white text-xs font-bold shadow-sm shadow-accent/25 flex items-center gap-1.5 transition active:scale-95"
+            className="touch-btn min-h-[32px] px-3 py-1.5 rounded-xl bg-accent hover:bg-accent-light text-white text-xs font-bold shadow-sm shadow-accent/25 flex items-center gap-1.5 transition active:scale-95 cursor-pointer"
             title={t('btn_upload')}
           >
             <Upload className="w-3.5 h-3.5" />
             <span>{t('btn_upload')}</span>
           </button>
 
-          {/* Tools / YouTube Drawer Toggle */}
           <button
             onClick={() => setIsToolsOpen(!isToolsOpen)}
-            className={`touch-btn min-h-[32px] px-2.5 py-1.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition active:scale-95 ${
+            className={`touch-btn min-h-[32px] px-2.5 py-1.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition active:scale-95 cursor-pointer ${
               isToolsOpen
                 ? 'bg-accent/20 border-accent text-accent shadow-sm'
                 : 'bg-dark-700 hover:bg-dark-600 border-dark-500 text-gray-300 hover:text-white'
@@ -450,17 +518,16 @@ export default function FileManager({ onNavigateToPlayer }: FileManagerProps = {
             />
           </button>
 
-          {/* Refresh Files */}
           <button
             onClick={() => loadFiles(currentFolder)}
-            className="touch-btn min-h-[32px] w-8 h-8 rounded-xl bg-dark-700 hover:bg-dark-600 border border-dark-500 text-muted hover:text-white flex items-center justify-center transition active:scale-95"
-            title="Refresh Files"
+            className="touch-btn min-h-[32px] w-8 h-8 rounded-xl bg-dark-700 hover:bg-dark-600 border border-dark-500 text-muted hover:text-white flex items-center justify-center transition active:scale-95 cursor-pointer"
+            title={l('Refresh files', 'รีเฟรชไฟล์')}
           >
             <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin text-accent' : ''}`} />
           </button>
         </div>
 
-        {/* Upload Progress Banner (if actively uploading) */}
+        {/* Upload Progress Banner */}
         {isUploading && (
           <div className="w-full bg-dark-900/95 border border-accent/40 rounded-xl p-2.5 flex flex-col gap-1.5 animate-in fade-in">
             <div className="flex items-center justify-between text-xs">
@@ -480,12 +547,11 @@ export default function FileManager({ onNavigateToPlayer }: FileManagerProps = {
         )}
       </div>
 
-      {/* Main Content Area: Compact Folders + Collapsible Tools + Media Files Table */}
+      {/* Main Content Area: Folders + Collapsible Tools + Media Explorer */}
       <div className="flex-1 flex flex-col gap-3 overflow-hidden min-h-0">
         {/* Folders High-Density Section (Collapsible) */}
         {!searchQuery && currentFolders.length > 0 && (
           <div className="bg-dark-800/80 border border-dark-500/80 rounded-2xl p-2.5 sm:p-3 flex flex-col gap-2 shadow-lg shrink-0 transition-all">
-            {/* Folder Header with Collapse Toggle */}
             <div
               onClick={() => setIsFoldersCollapsed(!isFoldersCollapsed)}
               className="flex items-center justify-between cursor-pointer select-none py-0.5"
@@ -511,9 +577,8 @@ export default function FileManager({ onNavigateToPlayer }: FileManagerProps = {
               </div>
             </div>
 
-            {/* Compact Folder Chips Grid */}
             {!isFoldersCollapsed && (
-              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-2 pt-1 border-t border-dark-700/60 animate-in fade-in duration-150">
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-2 pt-1.5 border-t border-dark-700/60 animate-in fade-in duration-150">
                 {currentFolders.map((folder) => {
                   const isOver = dragOverTarget === folder.path;
 
@@ -532,7 +597,7 @@ export default function FileManager({ onNavigateToPlayer }: FileManagerProps = {
                         e.preventDefault();
                         handleDropOnFolder(folder.path);
                       }}
-                      className={`group/folder relative px-2.5 py-1.5 rounded-xl border transition-all cursor-pointer flex items-center justify-between gap-1.5 min-h-[38px] ${
+                      className={`group/folder relative px-2.5 py-2 rounded-xl border transition-all cursor-pointer flex items-center justify-between gap-1.5 min-h-[42px] ${
                         isOver
                           ? 'bg-accent/20 border-accent shadow-md shadow-accent/20 scale-[1.02]'
                           : 'bg-dark-900/70 hover:bg-dark-700/60 border-dark-600/60 hover:border-dark-500'
@@ -540,18 +605,19 @@ export default function FileManager({ onNavigateToPlayer }: FileManagerProps = {
                       onClick={() => navigateTo(folder.path)}
                       title={`${folder.name} (${folder.fileCount} files, ${folder.totalSizeFormatted})`}
                     >
-                      {/* Folder Info */}
-                      <div className="flex items-center gap-1.5 truncate min-w-0 flex-1">
-                        <Folder className="w-3.5 h-3.5 text-yellow-400 shrink-0" />
-                        <span className="font-semibold text-xs text-gray-100 truncate group-hover/folder:text-accent transition">
-                          {folder.name}
-                        </span>
-                        <span className="text-[10px] font-mono text-muted bg-dark-950/80 px-1 rounded border border-dark-700/50 shrink-0">
-                          {folder.fileCount}
-                        </span>
+                      <div className="flex items-center gap-2 truncate min-w-0 flex-1">
+                        <Folder className="w-4 h-4 text-yellow-400 shrink-0" />
+                        <div className="min-w-0 flex-1">
+                          <span className="font-semibold text-xs text-gray-100 truncate block group-hover/folder:text-accent transition">
+                            {folder.name}
+                          </span>
+                          <span className="text-[10px] font-mono text-muted">
+                            {folder.fileCount} {l('files', 'ไฟล์')}
+                            {folder.totalSizeFormatted ? ` · ${folder.totalSizeFormatted}` : ''}
+                          </span>
+                        </div>
                       </div>
 
-                      {/* Folder Quick Actions */}
                       <div
                         className="flex items-center gap-0.5 shrink-0 opacity-80 group-hover/folder:opacity-100 transition"
                         onClick={(e) => e.stopPropagation()}
@@ -562,14 +628,14 @@ export default function FileManager({ onNavigateToPlayer }: FileManagerProps = {
                             e.stopPropagation();
                             handlePlayFolder(folder.path);
                           }}
-                          className="touch-btn w-6 h-6 rounded-lg bg-dark-800 hover:bg-accent/20 text-accent hover:text-accent-light flex items-center justify-center transition"
+                          className="touch-btn w-6 h-6 rounded-lg bg-dark-800 hover:bg-accent/20 text-accent hover:text-accent-light flex items-center justify-center transition cursor-pointer"
                           title={t('btn_play_folder')}
                         >
                           <Play className="w-2.5 h-2.5 fill-current translate-x-0.5" />
                         </button>
                         <button
                           onClick={() => handleDeleteFolder(folder.path)}
-                          className="touch-btn w-6 h-6 rounded-lg bg-dark-800 hover:bg-rose-500/20 text-muted hover:text-rose-400 flex items-center justify-center transition"
+                          className="touch-btn w-6 h-6 rounded-lg bg-dark-800 hover:bg-rose-500/20 text-muted hover:text-rose-400 flex items-center justify-center transition cursor-pointer"
                           title={t('confirm_delete')}
                         >
                           <Trash2 className="w-2.5 h-2.5" />
@@ -583,10 +649,9 @@ export default function FileManager({ onNavigateToPlayer }: FileManagerProps = {
           </div>
         )}
 
-        {/* Collapsible Tools Deck (Upload Drop Zone + YouTube Downloader) */}
+        {/* Collapsible Tools Deck (Upload Drop Zone + YouTube Tools) */}
         {isToolsOpen && (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 shrink-0 animate-in fade-in slide-in-from-top-2 duration-200">
-            {/* Drag & Drop Upload Zone */}
             <div
               onDragOver={(e) => {
                 e.preventDefault();
@@ -634,69 +699,405 @@ export default function FileManager({ onNavigateToPlayer }: FileManagerProps = {
               </div>
             </div>
 
-            {/* YouTube Downloader Deck */}
             <YouTubeDownloader />
 
-            {/* YouTube Browser: search and download */}
             <div className="lg:col-span-2">
               <YouTubeBrowser />
             </div>
           </div>
         )}
 
-        {/* Media Files Table — Maximized Vertical Height */}
+        {/* Media Files Explorer Card — Maximized Vertical Height */}
         <div className="flex-1 bg-dark-800/80 border border-dark-500/80 rounded-2xl p-3 sm:p-4 flex flex-col gap-2.5 shadow-xl overflow-hidden min-h-0">
-          <div className="flex items-center justify-between shrink-0">
-            <div className="flex items-center gap-2">
-              <h3 className="text-xs sm:text-sm font-bold text-gray-200 flex items-center gap-2">
-                <Music className="w-4 h-4 text-accent" />
-                <span>{t('files_title')}</span>
-                <span className="text-xs font-mono text-muted bg-dark-900/80 px-2 py-0.5 rounded-full border border-dark-600/50">
-                  {displayedFiles.length}
-                </span>
-              </h3>
-              {searchQuery && (
-                <span className="text-xs text-muted font-mono italic">
-                  (Filter: &quot;{searchQuery}&quot;)
-                </span>
-              )}
+          {/* Filter Pills + Sort Dropdown + Grid/List Toggle */}
+          <div className="flex flex-wrap items-center justify-between gap-2 shrink-0">
+            {/* Media Type Filter Pills */}
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {filterPills.map((pill) => {
+                const active = mediaFilter === pill.id;
+                return (
+                  <button
+                    key={pill.id}
+                    type="button"
+                    onClick={() => setMediaFilter(pill.id)}
+                    className={`px-2.5 py-1 rounded-xl text-xs font-semibold border flex items-center gap-1.5 transition cursor-pointer ${
+                      active
+                        ? 'bg-accent/20 border-accent/60 text-white shadow-sm'
+                        : 'bg-dark-900/70 hover:bg-dark-700/70 border-dark-600/60 text-gray-300 hover:text-white'
+                    }`}
+                  >
+                    {pill.icon}
+                    <span>{pill.label}</span>
+                    <span
+                      className={`text-[10px] font-mono px-1.5 py-0.2 rounded-full ${
+                        active
+                          ? 'bg-accent/30 text-accent-light'
+                          : 'bg-dark-800 text-muted'
+                      }`}
+                    >
+                      {pill.count}
+                    </span>
+                  </button>
+                );
+              })}
             </div>
 
-            <span className="text-[11px] text-muted hidden sm:inline">
-              Drag row handle to move into any folder
-            </span>
+            {/* Right Controls: Sort + View Mode Toggle */}
+            <div className="flex items-center gap-2">
+              {/* Sort Dropdown */}
+              <div className="relative flex items-center">
+                <ArrowUpDown className="w-3.5 h-3.5 text-muted absolute left-2.5 pointer-events-none" />
+                <select
+                  value={sortBy}
+                  onChange={(e) => setSortBy(e.target.value as SortOption)}
+                  aria-label={l('Sort files', 'เรียงลำดับไฟล์')}
+                  className="bg-dark-900/90 border border-dark-600/80 hover:border-dark-500 rounded-xl pl-8 pr-3 py-1.5 text-xs font-semibold text-gray-200 focus:border-accent focus:outline-none transition cursor-pointer"
+                >
+                  <option value="name">{l('Name (A–Z)', 'ชื่อ (A–Z)')}</option>
+                  <option value="newest">{l('Newest', 'ใหม่ล่าสุด')}</option>
+                  <option value="largest">{l('Largest', 'ขนาดใหญ่สุด')}</option>
+                  <option value="type">{l('Type', 'ประเภทไฟล์')}</option>
+                </select>
+              </div>
+
+              {/* Grid / List View Toggle */}
+              <div className="flex items-center bg-dark-900/90 border border-dark-600/80 rounded-xl p-0.5">
+                <button
+                  type="button"
+                  onClick={() => handleSetViewMode('grid')}
+                  className={`p-1.5 rounded-lg transition cursor-pointer ${
+                    viewMode === 'grid'
+                      ? 'bg-accent text-white shadow-sm'
+                      : 'text-muted hover:text-white'
+                  }`}
+                  title={l('Grid view', 'มุมมองตาราง')}
+                  aria-label={l('Grid view', 'มุมมองตาราง')}
+                >
+                  <LayoutGrid className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSetViewMode('list')}
+                  className={`p-1.5 rounded-lg transition cursor-pointer ${
+                    viewMode === 'list'
+                      ? 'bg-accent text-white shadow-sm'
+                      : 'text-muted hover:text-white'
+                  }`}
+                  title={l('List view', 'มุมมองรายการ')}
+                  aria-label={l('List view', 'มุมมองรายการ')}
+                >
+                  <List className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
           </div>
 
+          {/* File Explorer Viewport */}
           <div className="flex-1 overflow-auto rounded-xl border border-dark-600/60 bg-dark-950/60 min-h-0">
             {displayedFiles.length === 0 ? (
-              <div className="h-full min-h-[160px] flex flex-col items-center justify-center text-center p-6 gap-2 text-muted">
+              <div className="h-full min-h-[180px] flex flex-col items-center justify-center text-center p-6 gap-3 text-muted">
                 <div className="w-12 h-12 rounded-2xl bg-dark-800 border border-dark-600/60 flex items-center justify-center text-dark-500 shadow-inner">
-                  <Music className="w-6 h-6" />
+                  {mediaFilter === 'image' ? (
+                    <ImageIcon className="w-6 h-6" />
+                  ) : mediaFilter === 'video' ? (
+                    <VideoIcon className="w-6 h-6" />
+                  ) : (
+                    <Music className="w-6 h-6" />
+                  )}
                 </div>
                 <p className="text-xs max-w-xs">
-                  {searchQuery ? t('no_search_results') : t('no_files')}
+                  {hasActiveFilters ? t('no_search_results') : t('no_files')}
                 </p>
+                {hasActiveFilters ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchQuery('');
+                      setMediaFilter('all');
+                    }}
+                    className="px-3 py-1.5 rounded-xl bg-dark-800 hover:bg-dark-700 border border-dark-500 text-xs font-semibold text-gray-200 flex items-center gap-1.5 transition cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>{l('Reset filters', 'ล้างตัวกรอง')}</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="px-3.5 py-1.5 rounded-xl bg-accent hover:bg-accent-light text-white text-xs font-bold flex items-center gap-1.5 transition cursor-pointer"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>{t('btn_upload')}</span>
+                  </button>
+                )}
+              </div>
+            ) : viewMode === 'grid' ? (
+              /* GRID VIEW */
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3 p-3">
+                {displayedFiles.map((file) => {
+                  const category = getMediaCategory(file);
+                  const fileUrl = getFileUrl(file.path);
+                  const extLabel = getExtensionLabel(file);
+                  const isCurrent = isTrackCurrent(file);
+                  const isCurrentPlaying = isCurrent && isPlaying;
+
+                  return (
+                    <div
+                      key={file.path}
+                      draggable
+                      onDragStart={(e) => {
+                        e.dataTransfer.setData('text/plain', file.path);
+                        setDraggedFilePath(file.path);
+                        e.dataTransfer.effectAllowed = 'move';
+                      }}
+                      onDragEnd={() => {
+                        setDraggedFilePath(null);
+                        setDragOverTarget(null);
+                      }}
+                      onDoubleClick={() => setPreviewFile(file)}
+                      className={`group/card relative flex flex-col rounded-2xl border overflow-hidden transition-all ${
+                        isCurrent
+                          ? 'bg-accent/15 border-accent/70 shadow-lg shadow-accent/15'
+                          : 'bg-dark-900/80 hover:bg-dark-800/90 border-dark-600/60 hover:border-dark-500 hover:shadow-lg'
+                      }`}
+                    >
+                      {/* Visual Thumbnail Area */}
+                      <div
+                        onClick={() => setPreviewFile(file)}
+                        className="relative aspect-[4/3] w-full overflow-hidden cursor-pointer flex items-center justify-center bg-dark-950"
+                      >
+                        {category === 'image' ? (
+                          <img
+                            src={fileUrl}
+                            alt={file.name}
+                            loading="lazy"
+                            className="w-full h-full object-cover transition-transform duration-300 group-hover/card:scale-105"
+                          />
+                        ) : category === 'video' ? (
+                          <div className="w-full h-full bg-gradient-to-br from-indigo-950/90 via-dark-900 to-violet-950/80 flex flex-col items-center justify-center gap-1.5">
+                            <div className="w-11 h-11 rounded-2xl bg-indigo-500/20 border border-indigo-400/30 flex items-center justify-center text-indigo-300 group-hover/card:scale-110 transition-transform">
+                              <VideoIcon className="w-5 h-5" />
+                            </div>
+                            <span className="text-[10px] font-mono uppercase tracking-wider text-indigo-300/80">
+                              {l('Video', 'วิดีโอ')}
+                            </span>
+                          </div>
+                        ) : (
+                          <div className="w-full h-full bg-gradient-to-br from-accent/20 via-dark-900 to-cyan-950/60 flex flex-col items-center justify-center gap-1.5">
+                            <div className="w-11 h-11 rounded-2xl bg-accent/20 border border-accent/35 flex items-center justify-center text-accent-light group-hover/card:scale-110 transition-transform">
+                              {isCurrentPlaying ? (
+                                <div className="flex items-end gap-0.5 h-5">
+                                  <span className="w-1 h-3 bg-accent-light animate-pulse rounded-full" />
+                                  <span className="w-1 h-5 bg-accent-light animate-bounce rounded-full" />
+                                  <span className="w-1 h-2.5 bg-accent-light animate-pulse rounded-full" />
+                                </div>
+                              ) : (
+                                <Music className="w-5 h-5" />
+                              )}
+                            </div>
+                            <span className="text-[10px] font-mono uppercase tracking-wider text-accent-light/80">
+                              {l('Audio', 'เสียง')}
+                            </span>
+                          </div>
+                        )}
+
+                        {/* Extension Pill (Top-Left) */}
+                        <span
+                          className={`absolute top-2 left-2 px-1.5 py-0.5 rounded-md text-[9px] font-mono font-bold uppercase backdrop-blur-md border ${
+                            category === 'image'
+                              ? 'bg-dark-950/75 text-pink-300 border-pink-500/40'
+                              : category === 'video'
+                                ? 'bg-dark-950/75 text-indigo-300 border-indigo-500/40'
+                                : 'bg-dark-950/75 text-accent-light border-accent/40'
+                          }`}
+                        >
+                          {extLabel}
+                        </span>
+
+                        {/* Playing Badge or Drag Indicator (Top-Right) */}
+                        {isCurrentPlaying ? (
+                          <span className="absolute top-2 right-2 px-1.5 py-0.5 rounded-md text-[9px] font-mono font-bold uppercase bg-emerald-500 text-dark-950 shadow">
+                            {l('Playing', 'กำลังเล่น')}
+                          </span>
+                        ) : (
+                          <span className="absolute top-2 right-2 p-1 rounded-md bg-dark-950/60 text-muted opacity-0 group-hover/card:opacity-100 transition pointer-events-none">
+                            <GripVertical className="w-3 h-3" />
+                          </span>
+                        )}
+
+                        {/* Hover Preview Overlay */}
+                        <div className="absolute inset-0 bg-dark-950/55 opacity-0 group-hover/card:opacity-100 transition-opacity flex items-center justify-center gap-2 backdrop-blur-[1px]">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setPreviewFile(file);
+                            }}
+                            className="px-2.5 py-1.5 rounded-xl bg-dark-900/90 hover:bg-dark-800 border border-white/20 text-white text-[11px] font-semibold flex items-center gap-1 shadow-lg transition active:scale-95 cursor-pointer"
+                            title={l('Preview', 'ดูตัวอย่าง')}
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                            <span>{l('Preview', 'ดูตัวอย่าง')}</span>
+                          </button>
+
+                          {category !== 'image' && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                if (isCurrentPlaying) {
+                                  togglePlay();
+                                } else {
+                                  handleQuickPlay(file);
+                                }
+                              }}
+                              className={`w-8 h-8 rounded-xl flex items-center justify-center shadow-lg transition active:scale-95 cursor-pointer ${
+                                isCurrentPlaying
+                                  ? 'bg-emerald-500 text-dark-950'
+                                  : 'bg-emerald-500/90 hover:bg-emerald-400 text-dark-950'
+                              }`}
+                              title={isCurrentPlaying ? l('Pause', 'หยุดชั่วคราว') : l('Play Now', 'เล่นทันที')}
+                            >
+                              {isCurrentPlaying ? (
+                                <Pause className="w-3.5 h-3.5 fill-current" />
+                              ) : (
+                                <Play className="w-3.5 h-3.5 fill-current translate-x-0.5" />
+                              )}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Card Body & Compact Action Bar */}
+                      <div className="p-2.5 flex flex-col gap-2 flex-1 justify-between">
+                        <div className="min-w-0">
+                          <p
+                            className={`text-xs font-semibold truncate ${
+                              isCurrent ? 'text-accent-light' : 'text-gray-100'
+                            }`}
+                            title={file.name}
+                          >
+                            {file.name}
+                          </p>
+                          <div className="flex items-center justify-between gap-1.5 mt-0.5 text-[10px] font-mono text-muted">
+                            <span>{file.sizeFormatted}</span>
+                            {searchQuery && (
+                              <span
+                                className="truncate max-w-[90px] bg-dark-800 px-1.5 py-0.2 rounded border border-dark-600/50"
+                                title={file.folder || '(Root)'}
+                              >
+                                {file.folder || '(Root)'}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* Quick Actions Footer */}
+                        <div
+                          className="flex items-center justify-between gap-1 pt-1.5 border-t border-dark-700/60"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <div className="flex items-center gap-1">
+                            {category === 'image' ? (
+                              <button
+                                type="button"
+                                onMouseDown={(e) => e.stopPropagation()}
+                                onClick={() => handleAddImageToSwitcher(file)}
+                                className={`h-6 px-2 rounded-lg text-[10px] font-semibold flex items-center gap-1 transition active:scale-95 cursor-pointer ${
+                                  addedSlidePath === file.path
+                                    ? 'bg-emerald-500 text-dark-950'
+                                    : 'bg-dark-800 hover:bg-pink-500/20 text-pink-300 border border-dark-600/70'
+                                }`}
+                                title={
+                                  addedSlidePath === file.path
+                                    ? t('switcher_added_to_studio')
+                                    : t('btn_add_to_switcher')
+                                }
+                              >
+                                {addedSlidePath === file.path ? (
+                                  <Check className="w-3 h-3" />
+                                ) : (
+                                  <Tv className="w-3 h-3" />
+                                )}
+                                <span className="hidden sm:inline">{l('Slide', 'สไลด์')}</span>
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onMouseDown={(e) => e.stopPropagation()}
+                                onClick={() => handleAddToPlaylist(file)}
+                                className={`h-6 px-2 rounded-lg text-[10px] font-semibold flex items-center gap-1 transition active:scale-95 cursor-pointer ${
+                                  addedPlaylistPath === file.path
+                                    ? 'bg-emerald-500 text-dark-950'
+                                    : 'bg-dark-800 hover:bg-accent/20 text-accent-light border border-dark-600/70'
+                                }`}
+                                title={t('btn_add_file')}
+                              >
+                                {addedPlaylistPath === file.path ? (
+                                  <Check className="w-3 h-3" />
+                                ) : (
+                                  <Plus className="w-3 h-3" />
+                                )}
+                                <span className="hidden sm:inline">{l('Queue', 'คิว')}</span>
+                              </button>
+                            )}
+                          </div>
+
+                          <div className="flex items-center gap-0.5">
+                            <a
+                              href={fileUrl}
+                              download={file.name}
+                              onMouseDown={(e) => e.stopPropagation()}
+                              className="w-6 h-6 rounded-lg bg-dark-800 hover:bg-sky-500/20 text-muted hover:text-sky-400 flex items-center justify-center transition"
+                              title={t('btn_download_file') || 'Download'}
+                            >
+                              <Download className="w-3 h-3" />
+                            </a>
+                            <button
+                              type="button"
+                              onMouseDown={(e) => e.stopPropagation()}
+                              onClick={() => setMovingFilePath(file.path)}
+                              className="w-6 h-6 rounded-lg bg-dark-800 hover:bg-cyan-500/20 text-muted hover:text-cyan-400 flex items-center justify-center transition cursor-pointer"
+                              title={t('btn_move_file')}
+                            >
+                              <FolderInput className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onMouseDown={(e) => e.stopPropagation()}
+                              onClick={() => handleDeleteFile(file.path)}
+                              className="w-6 h-6 rounded-lg bg-dark-800 hover:bg-rose-500/20 text-muted hover:text-rose-400 flex items-center justify-center transition cursor-pointer"
+                              title={t('confirm_delete')}
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             ) : (
+              /* LIST VIEW */
               <table className="w-full text-left border-collapse text-xs">
                 <thead className="bg-dark-800/95 sticky top-0 z-10 border-b border-dark-600/60 uppercase text-[10px] font-mono text-muted backdrop-blur-sm">
                   <tr>
-                    <th className="py-2 px-2.5 w-8 text-center"></th>
+                    <th className="py-2 px-2 w-8 text-center"></th>
                     <th className="py-2 px-2.5">{t('col_filename')}</th>
-                    {searchQuery && <th className="py-2 px-2.5 w-24">Folder</th>}
+                    {searchQuery && <th className="py-2 px-2.5 w-28">{l('Folder', 'โฟลเดอร์')}</th>}
                     <th className="py-2 px-2.5 w-20 text-right">{t('col_size')}</th>
                     <th className="py-2 px-2.5 w-28 hidden md:table-cell">{t('col_modified')}</th>
-                    <th className="py-2 px-2.5 w-44 text-center">{t('col_actions')}</th>
+                    <th className="py-2 px-2.5 w-48 text-center">{t('col_actions')}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-dark-600/30">
                   {displayedFiles.map((file) => {
-                    const isImage = isImageFileItem(file);
-                    const isCurrentTrack = !isImage && currentTrack && (
-                      currentTrack.title === file.name ||
-                      currentTrack.url.endsWith('/' + encodeURIComponent(file.name)) ||
-                      currentTrack.url.endsWith('/' + file.path.split('/').map(encodeURIComponent).join('/'))
-                    );
+                    const category = getMediaCategory(file);
+                    const fileUrl = getFileUrl(file.path);
+                    const extLabel = getExtensionLabel(file);
+                    const isCurrent = isTrackCurrent(file);
+                    const isCurrentPlaying = isCurrent && isPlaying;
 
                     return (
                       <tr
@@ -711,9 +1112,9 @@ export default function FileManager({ onNavigateToPlayer }: FileManagerProps = {
                           setDraggedFilePath(null);
                           setDragOverTarget(null);
                         }}
-                        onDoubleClick={() => handleQuickPlay(file)}
+                        onDoubleClick={() => setPreviewFile(file)}
                         className={`transition-all group/row cursor-pointer ${
-                          isCurrentTrack
+                          isCurrent
                             ? 'bg-accent/15 border-l-2 border-accent text-white font-medium'
                             : 'hover:bg-dark-700/50 text-gray-200'
                         }`}
@@ -725,43 +1126,83 @@ export default function FileManager({ onNavigateToPlayer }: FileManagerProps = {
                           </div>
                         </td>
 
-                        {/* File Name & Icon */}
+                        {/* Small Thumbnail / Icon + File Name + Extension Pill */}
                         <td
-                          className="py-2 px-2.5 cursor-pointer"
+                          className="py-1.5 px-2.5 cursor-pointer"
                           onClick={() => handleQuickPlay(file)}
-                          title={isImage ? t('btn_preview_image') : 'Click to play'}
+                          title={
+                            category === 'image'
+                              ? t('btn_preview_image')
+                              : l('Click to play · Double-click to preview', 'คลิกเพื่อเล่น · ดับเบิลคลิกเพื่อดูตัวอย่าง')
+                          }
                         >
-                          <div className="flex items-center gap-2 truncate">
-                            {isCurrentTrack && isPlaying ? (
-                              <div className="flex items-center gap-0.5 text-accent shrink-0">
-                                <span className="w-1 h-3 bg-accent animate-pulse rounded-full" />
-                                <span className="w-1 h-4 bg-accent animate-bounce rounded-full" />
-                                <span className="w-1 h-2 bg-accent animate-pulse rounded-full" />
-                              </div>
-                            ) : isImage ? (
-                              <ImageIcon className="w-3.5 h-3.5 text-pink-400 shrink-0" />
-                            ) : file.isVideo ? (
-                              <VideoIcon className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
-                            ) : (
-                              <Music className="w-3.5 h-3.5 text-accent shrink-0" />
-                            )}
-                            <span className={`truncate font-medium text-xs ${
-                              isCurrentTrack ? 'text-accent-light font-bold' : 'text-gray-100 group-hover/row:text-accent transition'
-                            }`}>
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            {/* Mini Thumbnail / Type Icon (Click opens preview) */}
+                            <div
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setPreviewFile(file);
+                              }}
+                              className={`w-8 h-8 rounded-lg overflow-hidden shrink-0 flex items-center justify-center border transition hover:scale-105 ${
+                                category === 'image'
+                                  ? 'bg-dark-950 border-pink-500/30'
+                                  : category === 'video'
+                                    ? 'bg-indigo-500/15 border-indigo-500/30 text-indigo-400'
+                                    : 'bg-accent/15 border-accent/30 text-accent'
+                              }`}
+                              title={l('Preview file', 'ดูตัวอย่างไฟล์')}
+                            >
+                              {category === 'image' ? (
+                                <img
+                                  src={fileUrl}
+                                  alt={file.name}
+                                  loading="lazy"
+                                  className="w-full h-full object-cover"
+                                />
+                              ) : isCurrentPlaying ? (
+                                <div className="flex items-end gap-0.5 h-3.5">
+                                  <span className="w-0.5 h-2.5 bg-accent animate-pulse rounded-full" />
+                                  <span className="w-0.5 h-3.5 bg-accent animate-bounce rounded-full" />
+                                  <span className="w-0.5 h-2 bg-accent animate-pulse rounded-full" />
+                                </div>
+                              ) : category === 'video' ? (
+                                <VideoIcon className="w-4 h-4" />
+                              ) : (
+                                <Music className="w-4 h-4" />
+                              )}
+                            </div>
+
+                            <span
+                              className={`truncate font-medium text-xs ${
+                                isCurrent
+                                  ? 'text-accent-light font-bold'
+                                  : 'text-gray-100 group-hover/row:text-accent transition'
+                              }`}
+                            >
                               {file.name}
                             </span>
-                            {isImage && (
-                              <span className="text-[9px] font-mono font-bold uppercase px-1.5 py-0.5 rounded bg-pink-500/15 text-pink-300 border border-pink-500/30 shrink-0">
-                                {t('badge_image')}
-                              </span>
-                            )}
+
+                            <span
+                              className={`text-[9px] font-mono font-bold uppercase px-1.5 py-0.5 rounded border shrink-0 ${
+                                category === 'image'
+                                  ? 'bg-pink-500/15 text-pink-300 border-pink-500/30'
+                                  : category === 'video'
+                                    ? 'bg-indigo-500/15 text-indigo-300 border-indigo-500/30'
+                                    : 'bg-accent/10 text-accent-light border-accent/25'
+                              }`}
+                            >
+                              {extLabel}
+                            </span>
                           </div>
                         </td>
 
-                        {/* Folder Badge (Shown when searching across all directories) */}
+                        {/* Folder Badge (when searching) */}
                         {searchQuery && (
                           <td className="py-2 px-2.5">
-                            <span className="text-[10px] font-mono text-muted bg-dark-800 px-1.5 py-0.5 rounded-md border border-dark-600/50 truncate block max-w-[100px]">
+                            <span
+                              className="text-[10px] font-mono text-muted bg-dark-800 px-1.5 py-0.5 rounded-md border border-dark-600/50 truncate block max-w-[110px]"
+                              title={file.folder || '(Root)'}
+                            >
                               {file.folder || '(Root)'}
                             </span>
                           </td>
@@ -777,83 +1218,90 @@ export default function FileManager({ onNavigateToPlayer }: FileManagerProps = {
                           {file.modifiedAt ? new Date(file.modifiedAt).toLocaleDateString() : '—'}
                         </td>
 
-                        {/* Actions: Add to Playlist / Play (or Preview / Add to Switcher for images) / Download / Move / Delete */}
+                        {/* Actions */}
                         <td className="py-2 px-2 text-center" onClick={(e) => e.stopPropagation()}>
                           <div className="flex items-center justify-center gap-1">
-                            {isImage ? (
-                              <>
-                                {/* Preview Image */}
-                                <button
-                                  onMouseDown={(e) => e.stopPropagation()}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setPreviewImage(file);
-                                  }}
-                                  className="touch-btn w-7 h-7 rounded-lg bg-dark-700 hover:bg-pink-500/20 text-pink-400 flex items-center justify-center transition active:scale-95"
-                                  title={t('btn_preview_image')}
-                                >
-                                  <Eye className="w-3 h-3" />
-                                </button>
+                            {/* Preview (All Media Types) */}
+                            <button
+                              type="button"
+                              onMouseDown={(e) => e.stopPropagation()}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setPreviewFile(file);
+                              }}
+                              className="touch-btn w-7 h-7 rounded-lg bg-dark-700 hover:bg-pink-500/20 text-gray-300 hover:text-pink-300 flex items-center justify-center transition active:scale-95 cursor-pointer"
+                              title={l('Preview', 'ดูตัวอย่าง')}
+                            >
+                              <Eye className="w-3 h-3" />
+                            </button>
 
-                                {/* Add as Studio Switcher Slide */}
+                            {category === 'image' ? (
+                              <button
+                                type="button"
+                                onMouseDown={(e) => e.stopPropagation()}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleAddImageToSwitcher(file);
+                                }}
+                                className={`touch-btn w-7 h-7 rounded-lg flex items-center justify-center transition active:scale-95 cursor-pointer ${
+                                  addedSlidePath === file.path
+                                    ? 'bg-emerald-500 text-dark-950 font-bold'
+                                    : 'bg-dark-700 hover:bg-accent/20 text-accent'
+                                }`}
+                                title={
+                                  addedSlidePath === file.path
+                                    ? t('switcher_added_to_studio')
+                                    : t('btn_add_to_switcher')
+                                }
+                              >
+                                {addedSlidePath === file.path ? (
+                                  <Check className="w-3 h-3" />
+                                ) : (
+                                  <Tv className="w-3 h-3" />
+                                )}
+                              </button>
+                            ) : (
+                              <>
                                 <button
+                                  type="button"
                                   onMouseDown={(e) => e.stopPropagation()}
                                   onClick={(e) => {
                                     e.stopPropagation();
-                                    handleAddImageToSwitcher(file);
+                                    handleAddToPlaylist(file);
                                   }}
-                                  className={`touch-btn w-7 h-7 rounded-lg flex items-center justify-center transition active:scale-95 ${
-                                    addedSlidePath === file.path
+                                  className={`touch-btn w-7 h-7 rounded-lg flex items-center justify-center transition active:scale-95 cursor-pointer ${
+                                    addedPlaylistPath === file.path
                                       ? 'bg-emerald-500 text-dark-950 font-bold'
                                       : 'bg-dark-700 hover:bg-accent/20 text-accent'
                                   }`}
-                                  title={
-                                    addedSlidePath === file.path
-                                      ? t('switcher_added_to_studio')
-                                      : t('btn_add_to_switcher')
-                                  }
-                                >
-                                  {addedSlidePath === file.path ? (
-                                    <Check className="w-3 h-3" />
-                                  ) : (
-                                    <Tv className="w-3 h-3" />
-                                  )}
-                                </button>
-                              </>
-                            ) : (
-                              <>
-                                {/* Add to Playlist */}
-                                <button
-                                  onMouseDown={(e) => e.stopPropagation()}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    addTrack(file.path, 1, true);
-                                  }}
-                                  className="touch-btn w-7 h-7 rounded-lg bg-dark-700 hover:bg-accent/20 text-accent flex items-center justify-center transition active:scale-95"
                                   title={t('btn_add_file')}
                                 >
-                                  <Plus className="w-3 h-3" />
+                                  {addedPlaylistPath === file.path ? (
+                                    <Check className="w-3 h-3" />
+                                  ) : (
+                                    <Plus className="w-3 h-3" />
+                                  )}
                                 </button>
 
-                                {/* Quick Play */}
                                 <button
+                                  type="button"
                                   onMouseDown={(e) => e.stopPropagation()}
                                   onClick={(e) => {
                                     e.stopPropagation();
-                                    if (isCurrentTrack && isPlaying) {
+                                    if (isCurrentPlaying) {
                                       togglePlay();
                                     } else {
                                       handleQuickPlay(file);
                                     }
                                   }}
-                                  className={`touch-btn w-7 h-7 rounded-lg flex items-center justify-center transition active:scale-95 ${
-                                    isCurrentTrack && isPlaying
+                                  className={`touch-btn w-7 h-7 rounded-lg flex items-center justify-center transition active:scale-95 cursor-pointer ${
+                                    isCurrentPlaying
                                       ? 'bg-emerald-500 text-dark-950 font-bold shadow-lg shadow-emerald-500/30'
                                       : 'bg-dark-700 hover:bg-emerald-500/20 text-emerald-400'
                                   }`}
-                                  title={isCurrentTrack && isPlaying ? "Pause" : "Play Now"}
+                                  title={isCurrentPlaying ? l('Pause', 'หยุดชั่วคราว') : l('Play Now', 'เล่นทันที')}
                                 >
-                                  {isCurrentTrack && isPlaying ? (
+                                  {isCurrentPlaying ? (
                                     <Pause className="w-3 h-3 fill-current" />
                                   ) : (
                                     <Play className="w-3 h-3 fill-current translate-x-0.5" />
@@ -862,9 +1310,8 @@ export default function FileManager({ onNavigateToPlayer }: FileManagerProps = {
                               </>
                             )}
 
-                            {/* Download File */}
                             <a
-                              href={`/uploads/${file.path.split('/').map(encodeURIComponent).join('/')}`}
+                              href={fileUrl}
                               download={file.name}
                               onMouseDown={(e) => e.stopPropagation()}
                               onClick={(e) => e.stopPropagation()}
@@ -874,27 +1321,27 @@ export default function FileManager({ onNavigateToPlayer }: FileManagerProps = {
                               <Download className="w-3 h-3" />
                             </a>
 
-                            {/* Move Modal */}
                             <button
+                              type="button"
                               onMouseDown={(e) => e.stopPropagation()}
                               onClick={(e) => {
                                 e.stopPropagation();
                                 setMovingFilePath(file.path);
                               }}
-                              className="touch-btn w-7 h-7 rounded-lg bg-dark-700 hover:bg-cyan-500/20 text-muted hover:text-cyan-400 flex items-center justify-center transition active:scale-95"
+                              className="touch-btn w-7 h-7 rounded-lg bg-dark-700 hover:bg-cyan-500/20 text-muted hover:text-cyan-400 flex items-center justify-center transition active:scale-95 cursor-pointer"
                               title={t('btn_move_file')}
                             >
                               <FolderInput className="w-3 h-3" />
                             </button>
 
-                            {/* Delete File */}
                             <button
+                              type="button"
                               onMouseDown={(e) => e.stopPropagation()}
                               onClick={(e) => {
                                 e.stopPropagation();
                                 handleDeleteFile(file.path);
                               }}
-                              className="touch-btn w-7 h-7 rounded-lg bg-dark-700 hover:bg-rose-500/20 text-muted hover:text-rose-400 flex items-center justify-center transition active:scale-95"
+                              className="touch-btn w-7 h-7 rounded-lg bg-dark-700 hover:bg-rose-500/20 text-muted hover:text-rose-400 flex items-center justify-center transition active:scale-95 cursor-pointer"
                               title={t('confirm_delete')}
                             >
                               <Trash2 className="w-3 h-3" />
