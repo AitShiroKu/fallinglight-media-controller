@@ -1,0 +1,307 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SELF="$(readlink -f "$0" 2>/dev/null || realpath "$0" 2>/dev/null || printf '%s' "$0")"
+APPDIR="$(cd "$(dirname "$SELF")" && pwd)"
+
+export LD_LIBRARY_PATH="${APPDIR}/usr/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+export PATH="${APPDIR}/usr/bin:${PATH}"
+
+BUN_BIN="${APPDIR}/usr/bin/bun"
+APP_ROOT="${APPDIR}/usr/lib/fallinglight-media-controller"
+SERVER_ENTRY="${APP_ROOT}/src/index.js"
+
+# Persistent user data stored in XDG data directory
+DATA_ROOT="${XDG_DATA_HOME:-${HOME}/.local/share}/fallinglight-media-controller"
+export FLMC_UPLOADS_DIR="${FLMC_UPLOADS_DIR:-${DATA_ROOT}/uploads}"
+export FLMC_DATA_DIR="${FLMC_DATA_DIR:-${DATA_ROOT}/data}"
+
+RUNTIME_DIR="${XDG_RUNTIME_DIR:+${XDG_RUNTIME_DIR}/fallinglight-media-controller}"
+RUNTIME_DIR="${RUNTIME_DIR:-${DATA_ROOT}/run}"
+PID_FILE="${RUNTIME_DIR}/server.pid"
+PORT_FILE="${RUNTIME_DIR}/server.port"
+BROWSER_PROFILE="${DATA_ROOT}/browser-profile"
+
+HEADLESS=0
+REQUESTED_PORT=""
+USER_PORT_EXPLICIT=0
+
+usage() {
+  cat <<'EOF'
+FallingLight Media Controller (AppImage)
+
+Usage:
+  FallingLight-Media-Controller.AppImage [options]
+
+Options:
+  --headless, --no-open   Run server without opening a desktop window
+  -p, --port <PORT>       Listen on a specific TCP port (default: 6140, auto-increments if busy)
+  -h, --help              Show this help message and exit
+
+Environment variables:
+  PORT                    Default port (overridden by --port)
+  FLMC_UPLOADS_DIR        Directory for uploaded media files
+  FLMC_DATA_DIR           Directory for schedules.json and settings.json
+  FLMC_BROWSER            Override browser executable used for the desktop window
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --headless|--no-open)
+      HEADLESS=1
+      shift
+      ;;
+    -p|--port)
+      if [[ $# -lt 2 ]]; then
+        echo "Error: $1 requires a port number." >&2
+        exit 1
+      fi
+      REQUESTED_PORT="$2"
+      USER_PORT_EXPLICIT=1
+      shift 2
+      ;;
+    --port=*)
+      REQUESTED_PORT="${1#*=}"
+      USER_PORT_EXPLICIT=1
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      # Ignore desktop launcher URI/file args (%U) or unknown harmless args gracefully
+      if [[ "$1" == -* ]]; then
+        echo "Error: Unknown option '$1'. Run with --help for usage." >&2
+        exit 1
+      fi
+      shift
+      ;;
+  esac
+done
+
+if [[ -n "$REQUESTED_PORT" ]]; then
+  if ! [[ "$REQUESTED_PORT" =~ ^[0-9]+$ ]] || (( REQUESTED_PORT < 1 || REQUESTED_PORT > 65535 )); then
+    echo "Error: Invalid port '$REQUESTED_PORT'." >&2
+    exit 1
+  fi
+fi
+
+mkdir -p "$FLMC_UPLOADS_DIR" "$FLMC_DATA_DIR" "$RUNTIME_DIR"
+
+if [[ ! -x "$BUN_BIN" ]]; then
+  echo "Error: Bundled Bun runtime not found at $BUN_BIN" >&2
+  exit 1
+fi
+
+if [[ ! -f "$SERVER_ENTRY" ]]; then
+  echo "Error: Bundled server entry not found at $SERVER_ENTRY" >&2
+  exit 1
+fi
+
+check_health() {
+  local port="$1"
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsS --max-time 2 "http://127.0.0.1:${port}/api/health" >/dev/null 2>&1
+  else
+    "$BUN_BIN" -e '
+      const res = await fetch(`http://127.0.0.1:${process.argv[1]}/api/health`, { signal: AbortSignal.timeout(2000) });
+      process.exit(res.ok ? 0 : 1);
+    ' "$port" >/dev/null 2>&1
+  fi
+}
+
+is_port_free() {
+  local port="$1"
+  "$BUN_BIN" -e '
+    const port = Number(process.argv[1]);
+    try {
+      const server = Bun.serve({ port, hostname: "0.0.0.0", fetch() { return new Response(""); } });
+      server.stop(true);
+      process.exit(0);
+    } catch {
+      process.exit(1);
+    }
+  ' "$port" >/dev/null 2>&1
+}
+
+find_chromium_browser() {
+  if [[ -n "${FLMC_BROWSER:-}" ]] && command -v "$FLMC_BROWSER" >/dev/null 2>&1; then
+    printf '%s' "$FLMC_BROWSER"
+    return 0
+  fi
+  local candidate
+  for candidate in \
+    chromium \
+    chromium-browser \
+    google-chrome \
+    google-chrome-stable \
+    brave-browser \
+    brave \
+    microsoft-edge \
+    microsoft-edge-stable \
+    vivaldi \
+    vivaldi-stable; do
+    if command -v "$candidate" >/dev/null 2>&1; then
+      printf '%s' "$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
+
+open_window_detached() {
+  local url="$1"
+  local browser=""
+  if browser="$(find_chromium_browser)"; then
+    mkdir -p "$BROWSER_PROFILE"
+    nohup "$browser" \
+      --app="$url" \
+      --class=fallinglight-media-controller \
+      --user-data-dir="$BROWSER_PROFILE" \
+      --no-first-run \
+      >/dev/null 2>&1 &
+    return 0
+  elif command -v xdg-open >/dev/null 2>&1; then
+    nohup xdg-open "$url" >/dev/null 2>&1 &
+    return 0
+  fi
+  return 1
+}
+
+# Single-instance check: if an instance is already running and healthy, reuse it
+if [[ "$USER_PORT_EXPLICIT" -eq 0 && -f "$PID_FILE" && -f "$PORT_FILE" ]]; then
+  EXISTING_PID="$(cat "$PID_FILE" 2>/dev/null || true)"
+  EXISTING_PORT="$(cat "$PORT_FILE" 2>/dev/null || true)"
+  if [[ -n "$EXISTING_PID" && -n "$EXISTING_PORT" ]] && kill -0 "$EXISTING_PID" 2>/dev/null && check_health "$EXISTING_PORT"; then
+    EXISTING_URL="http://localhost:${EXISTING_PORT}"
+    if [[ "$HEADLESS" -eq 1 ]]; then
+      echo "FallingLight Media Controller is already running at ${EXISTING_URL} (PID ${EXISTING_PID})."
+      exit 0
+    fi
+    echo "FallingLight Media Controller is already running at ${EXISTING_URL}; opening window..."
+    open_window_detached "$EXISTING_URL" || echo "Open ${EXISTING_URL} in your browser."
+    exit 0
+  else
+    rm -f "$PID_FILE" "$PORT_FILE"
+  fi
+fi
+
+# Select an available port
+BASE_PORT="${REQUESTED_PORT:-${PORT:-6140}}"
+SELECTED_PORT=""
+
+if [[ "$USER_PORT_EXPLICIT" -eq 1 ]]; then
+  if is_port_free "$BASE_PORT"; then
+    SELECTED_PORT="$BASE_PORT"
+  else
+    echo "Error: Requested port ${BASE_PORT} is already in use." >&2
+    exit 1
+  fi
+else
+  for (( p = BASE_PORT; p < BASE_PORT + 60; p++ )); do
+    if is_port_free "$p"; then
+      SELECTED_PORT="$p"
+      break
+    fi
+  done
+  if [[ -z "$SELECTED_PORT" ]]; then
+    echo "Error: Could not find an available port in range ${BASE_PORT}-$((BASE_PORT + 59))." >&2
+    exit 1
+  fi
+fi
+
+SERVER_PID=""
+CLEANED_UP=0
+
+cleanup() {
+  if [[ "$CLEANED_UP" -eq 1 ]]; then
+    return
+  fi
+  CLEANED_UP=1
+
+  if [[ -n "$SERVER_PID" ]] && kill -0 "$SERVER_PID" 2>/dev/null; then
+    kill -TERM "$SERVER_PID" 2>/dev/null || true
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+      kill -0 "$SERVER_PID" 2>/dev/null || break
+      sleep 0.2
+    done
+    if kill -0 "$SERVER_PID" 2>/dev/null; then
+      kill -KILL "$SERVER_PID" 2>/dev/null || true
+    fi
+  fi
+
+  if [[ -n "$SERVER_PID" && -f "$PID_FILE" ]] && [[ "$(cat "$PID_FILE" 2>/dev/null || true)" == "$SERVER_PID" ]]; then
+    rm -f "$PID_FILE" "$PORT_FILE"
+  fi
+}
+
+trap cleanup EXIT INT TERM HUP
+
+export PORT="$SELECTED_PORT"
+"$BUN_BIN" "$SERVER_ENTRY" &
+SERVER_PID=$!
+
+printf '%s\n' "$SERVER_PID" > "$PID_FILE"
+printf '%s\n' "$SELECTED_PORT" > "$PORT_FILE"
+
+# Wait for /api/health to become ready (up to 15s)
+READY=0
+for _ in $(seq 1 75); do
+  if ! kill -0 "$SERVER_PID" 2>/dev/null; then
+    echo "Error: FallingLight server exited unexpectedly during startup." >&2
+    wait "$SERVER_PID" || true
+    exit 1
+  fi
+  if check_health "$SELECTED_PORT"; then
+    READY=1
+    break
+  fi
+  sleep 0.2
+done
+
+if [[ "$READY" -ne 1 ]]; then
+  echo "Error: Timed out waiting for FallingLight server at http://127.0.0.1:${SELECTED_PORT}/api/health" >&2
+  exit 1
+fi
+
+APP_URL="http://localhost:${SELECTED_PORT}"
+
+if [[ "$HEADLESS" -eq 1 ]]; then
+  wait "$SERVER_PID"
+  exit $?
+fi
+
+# Desktop launch: prefer Chromium-family --app mode with an isolated profile so closing
+# the app window cleanly stops the local server; fall back to xdg-open + wait on server.
+if [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]]; then
+  BROWSER=""
+  if BROWSER="$(find_chromium_browser)"; then
+    mkdir -p "$BROWSER_PROFILE"
+    START_TS="$(date +%s)"
+    set +e
+    "$BROWSER" \
+      --app="$APP_URL" \
+      --class=fallinglight-media-controller \
+      --user-data-dir="$BROWSER_PROFILE" \
+      --no-first-run \
+      >/dev/null 2>&1
+    BROWSER_EXIT=$?
+    set -e
+    END_TS="$(date +%s)"
+    # If the browser handed off to an existing process and returned immediately (<2s),
+    # keep the server alive until terminated by SIGINT/SIGTERM.
+    if (( END_TS - START_TS < 2 )) && [[ "$BROWSER_EXIT" -eq 0 ]]; then
+      wait "$SERVER_PID"
+    fi
+    exit 0
+  elif command -v xdg-open >/dev/null 2>&1; then
+    nohup xdg-open "$APP_URL" >/dev/null 2>&1 &
+    wait "$SERVER_PID"
+    exit $?
+  fi
+fi
+
+echo "No graphical browser available; server is running at ${APP_URL} (Ctrl+C to stop)."
+wait "$SERVER_PID"

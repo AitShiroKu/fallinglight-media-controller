@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=FallingLight Media Controller
+GenericName=Media Controller
+Comment=Web-based media controller and live stream switcher for school PR rooms
+Exec=fallinglight-media-controller %U
+Icon=fallinglight-media-controller
+Categories=AudioVideo;Audio;Video;Player;
+Keywords=media;audio;video;broadcast;school;scheduler;youtube;switcher;
+Terminal=false
+StartupNotify=true
+StartupWMClass=fallinglight-media-controller
