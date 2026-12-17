@@ -116,9 +116,31 @@ describe("Switcher REST API & SPA Route", () => {
       live: false,
       broadcasterConnected: false,
       receiverCount: 0,
+      cameraCount: 0,
       activeScene: null,
       startedAt: null,
     });
+  });
+
+  it("requires auth for GET /api/switcher/network-info and returns port + lanIps", async () => {
+    const unauthRes = await apiApp.handle(
+      new Request("http://localhost/api/switcher/network-info")
+    );
+    expect(unauthRes.status).toBe(401);
+
+    const authRes = await apiApp.handle(
+      new Request("http://localhost/api/switcher/network-info", {
+        headers: { Cookie: sessionCookie },
+      })
+    );
+    expect(authRes.status).toBe(200);
+    const data = await authRes.json();
+    expect(typeof data.port).toBe("number");
+    expect(Array.isArray(data.lanIps)).toBe(true);
+    for (const ip of data.lanIps) {
+      expect(typeof ip).toBe("string");
+      expect(ip).not.toBe("127.0.0.1");
+    }
   });
 
   it("rejects unauthenticated POST /api/switcher/start and /stop", async () => {
@@ -175,6 +197,23 @@ describe("Switcher REST API & SPA Route", () => {
     expect(res.status).toBe(200);
     const contentType = res.headers.get("content-type") || "";
     expect(contentType).toContain("text/html");
+  });
+
+  it("serves mobile phone camera page on GET /cam", async () => {
+    const { app } = await import("../src/index");
+    const res = await app.handle(new Request("http://localhost/cam"));
+    expect(res.status).toBe(200);
+    const contentType = res.headers.get("content-type") || "";
+    expect(contentType).toContain("text/html");
+    const html = await res.text();
+    expect(html).toContain('id="preview-video"');
+    expect(html).toContain('id="cam-name"');
+    expect(html).toContain('id="btn-flip"');
+    expect(html).toContain('id="btn-audio"');
+    expect(html).toContain('id="resolution-select"');
+    expect(html).toContain('id="btn-stream"');
+    expect(html).toContain('id="insecure-card"');
+    expect(html).toContain("/js/phone-cam.js");
   });
 });
 
@@ -386,6 +425,125 @@ describe("Switcher WebSocket Signaling (/ws/switcher)", () => {
 
     b2.close();
     await b2.closePromise;
+  });
+
+  it("supports role=camera WS signaling (camera_joined, cam_offer, cam_answer, cam_ice, cam_request_offer, camera_left)", async () => {
+    // Camera 1 connects before broadcaster
+    const cam1 = new TestWsClient(
+      `${baseWsUrl}/ws/switcher?role=camera&name=${encodeURIComponent("Stage Cam 1")}`
+    );
+    const cam1Conn = await cam1.nextMessage();
+    expect(cam1Conn.type).toBe("connected");
+    expect(cam1Conn.role).toBe("camera");
+    expect(cam1Conn.cameraId.startsWith("cam_")).toBe(true);
+    expect(cam1Conn.name).toBe("Stage Cam 1");
+    expect(cam1Conn.broadcasterConnected).toBe(false);
+
+    // Broadcaster connects -> receives existing camera list, cam1 receives broadcaster_ready
+    const broadcaster = new TestWsClient(
+      `${baseWsUrl}/ws/switcher?role=broadcaster&token=${encodeURIComponent(validToken)}`
+    );
+    const bConn = await broadcaster.nextMessage();
+    expect(bConn.type).toBe("connected");
+    expect(bConn.cameras).toEqual([{ cameraId: cam1Conn.cameraId, name: "Stage Cam 1" }]);
+    expect(bConn.cameraCount).toBe(1);
+
+    const readyMsg = await cam1.nextMessage();
+    expect(readyMsg).toEqual({ type: "broadcaster_ready" });
+
+    // Camera 2 connects with no name -> defaults to "Phone Camera"
+    const cam2 = new TestWsClient(`${baseWsUrl}/ws/switcher?role=camera`);
+    const cam2Conn = await cam2.nextMessage();
+    expect(cam2Conn.type).toBe("connected");
+    expect(cam2Conn.role).toBe("camera");
+    expect(cam2Conn.name).toBe("Phone Camera");
+    expect(cam2Conn.broadcasterConnected).toBe(true);
+    expect(cam2Conn.cameraId).not.toBe(cam1Conn.cameraId);
+
+    const joined2 = await broadcaster.nextMessage();
+    expect(joined2).toEqual({
+      type: "camera_joined",
+      cameraId: cam2Conn.cameraId,
+      name: "Phone Camera",
+      cameraCount: 2,
+    });
+
+    // Status reflects cameraCount = 2
+    const status = await (await fetch(`${baseHttpUrl}/api/switcher/status`)).json();
+    expect(status.cameraCount).toBe(2);
+
+    // Camera 1 sends cam_offer -> forwarded to broadcaster with fromId & name
+    const fakeOffer = { type: "offer", sdp: "v=0\r\ncam1-offer" };
+    cam1.send({ type: "cam_offer", sdp: fakeOffer });
+    const bOffer = await broadcaster.nextMessage();
+    expect(bOffer).toEqual({
+      type: "cam_offer",
+      fromId: cam1Conn.cameraId,
+      name: "Stage Cam 1",
+      sdp: fakeOffer,
+    });
+
+    // Broadcaster replies with cam_answer targeted to cam1 only
+    const fakeAnswer = { type: "answer", sdp: "v=0\r\nstudio-answer" };
+    broadcaster.send({ type: "cam_answer", targetId: cam1Conn.cameraId, sdp: fakeAnswer });
+    const cam1Answer = await cam1.nextMessage();
+    expect(cam1Answer).toEqual({
+      type: "cam_answer",
+      fromId: "broadcaster",
+      targetId: cam1Conn.cameraId,
+      sdp: fakeAnswer,
+    });
+    await cam2.expectNoMessage(100);
+
+    // Bidirectional cam_ice
+    const camIce = { candidate: "candidate:10 1 UDP 1234 192.168.1.50 5000 typ host" };
+    cam1.send({ type: "cam_ice", candidate: camIce });
+    const bCamIce = await broadcaster.nextMessage();
+    expect(bCamIce).toEqual({
+      type: "cam_ice",
+      fromId: cam1Conn.cameraId,
+      name: "Stage Cam 1",
+      candidate: camIce,
+    });
+
+    const studioIce = { candidate: "candidate:11 1 UDP 1234 192.168.1.10 5001 typ host" };
+    broadcaster.send({ type: "cam_ice", targetId: cam1Conn.cameraId, candidate: studioIce });
+    const cam1Ice = await cam1.nextMessage();
+    expect(cam1Ice).toEqual({
+      type: "cam_ice",
+      fromId: "broadcaster",
+      targetId: cam1Conn.cameraId,
+      candidate: studioIce,
+    });
+
+    // Broadcaster sends cam_request_offer to cam2
+    broadcaster.send({ type: "cam_request_offer", targetId: cam2Conn.cameraId });
+    const reqOffer = await cam2.nextMessage();
+    expect(reqOffer).toEqual({
+      type: "cam_request_offer",
+      fromId: "broadcaster",
+      targetId: cam2Conn.cameraId,
+    });
+    await cam1.expectNoMessage(100);
+
+    // Camera 1 disconnects -> broadcaster notified with camera_left
+    cam1.close();
+    await cam1.closePromise;
+    const left1 = await broadcaster.nextMessage();
+    expect(left1).toEqual({
+      type: "camera_left",
+      cameraId: cam1Conn.cameraId,
+      cameraCount: 1,
+    });
+
+    // Broadcaster disconnects -> remaining camera receives broadcaster_left
+    broadcaster.close();
+    await broadcaster.closePromise;
+    const bLeft = await cam2.nextMessage();
+    expect(bLeft).toEqual({ type: "broadcaster_left" });
+
+    cam2.close();
+    await cam2.closePromise;
   });
 });
 

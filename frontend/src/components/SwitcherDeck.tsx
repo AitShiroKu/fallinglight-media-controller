@@ -9,9 +9,12 @@ import {
 } from '../services/switcher-engine';
 import { useSwitcherStore } from '../stores/useSwitcherStore';
 import { useFileStore } from '../stores/useFileStore';
+import PhoneCamModal from './PhoneCamModal';
 import {
   MonitorUp,
   Camera,
+  Smartphone,
+  QrCode,
   Mic,
   Film,
   Image as ImageIcon,
@@ -68,6 +71,7 @@ export default function SwitcherDeck() {
     resolution,
     lowerThird,
     sources,
+    phoneCameras,
     audioChannels,
     masterVolume,
     masterMuted,
@@ -105,6 +109,7 @@ export default function SwitcherDeck() {
     toggleMasterMute,
     toggleLocalMonitor,
     toggleDucking,
+    ensurePhoneCamReady,
     goLive,
     stopLive,
     refreshStatus,
@@ -120,6 +125,7 @@ export default function SwitcherDeck() {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [copiedUrl, setCopiedUrl] = useState<string | null>(null);
   const [showMediaModal, setShowMediaModal] = useState(false);
+  const [showPhoneCamModal, setShowPhoneCamModal] = useState(false);
   const [newSceneName, setNewSceneName] = useState('');
   const [showNewSceneInput, setShowNewSceneInput] = useState(false);
   const [editingSceneId, setEditingSceneId] = useState<string | null>(null);
@@ -131,13 +137,14 @@ export default function SwitcherDeck() {
     switcherEngine.setProgramDisplayCanvas(programCanvasRef.current);
     switcherEngine.setPreviewDisplayCanvas(studioMode ? previewCanvasRef.current : null);
     refreshStatus();
+    ensurePhoneCamReady().catch(() => {});
 
     return () => {
       switcherEngine.setProgramDisplayCanvas(null);
       switcherEngine.setPreviewDisplayCanvas(null);
       switcherEngine.stopCompositor();
     };
-  }, [studioMode, refreshStatus]);
+  }, [studioMode, refreshStatus, ensurePhoneCamReady]);
 
   // Live broadcast timer
   useEffect(() => {
@@ -637,10 +644,24 @@ export default function SwitcherDeck() {
             </button>
             <button
               onClick={() => localImageInputRef.current?.click()}
-              className="col-span-2 px-2 py-1.5 rounded-xl bg-pink-500/15 hover:bg-pink-500/25 border border-pink-500/40 text-pink-200 text-[11px] font-semibold transition flex items-center justify-center gap-1.5"
+              className="px-2 py-1.5 rounded-xl bg-pink-500/15 hover:bg-pink-500/25 border border-pink-500/40 text-pink-200 text-[11px] font-semibold transition flex items-center justify-center gap-1.5"
             >
               <ImageIcon className="w-3.5 h-3.5 text-pink-400" />
               <span className="truncate">{t('switcher_add_image')}</span>
+            </button>
+            <button
+              onClick={() => setShowPhoneCamModal(true)}
+              className="px-2 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-200 text-[11px] font-semibold transition flex items-center justify-center gap-1.5 relative"
+            >
+              <Smartphone className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              <span className="truncate">{t('switcher_phone_cam')}</span>
+              {phoneCameras.length > 0 ? (
+                <span className="px-1.5 py-0.2 rounded-full bg-emerald-500 text-dark-950 text-[9px] font-mono font-bold leading-tight shrink-0">
+                  {phoneCameras.length}
+                </span>
+              ) : (
+                <QrCode className="w-3 h-3 text-emerald-300/80 shrink-0" />
+              )}
             </button>
           </div>
 
@@ -658,7 +679,13 @@ export default function SwitcherDeck() {
                 >
                   <div className="flex items-center gap-1.5 min-w-0">
                     {src.kind === 'screen' && <MonitorUp className="w-3.5 h-3.5 text-accent-light shrink-0" />}
-                    {src.kind === 'camera' && <Camera className="w-3.5 h-3.5 text-emerald-400 shrink-0" />}
+                    {src.kind === 'camera' && (
+                      src.isPhoneCamera ? (
+                        <Smartphone className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                      ) : (
+                        <Camera className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                      )
+                    )}
                     {src.kind === 'mic' && <Mic className="w-3.5 h-3.5 text-amber-400 shrink-0" />}
                     {src.kind === 'media_video' && <Film className="w-3.5 h-3.5 text-sky-400 shrink-0" />}
                     {src.kind === 'media_image' && <ImageIcon className="w-3.5 h-3.5 text-pink-400 shrink-0" />}
@@ -1074,6 +1101,11 @@ export default function SwitcherDeck() {
           </div>
         </div>
       )}
+      {/* Phone Camera Wireless Pairing Modal */}
+      <PhoneCamModal
+        isOpen={showPhoneCamModal}
+        onClose={() => setShowPhoneCamModal(false)}
+      />
     </div>
   );
 }

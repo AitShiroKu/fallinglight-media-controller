@@ -197,6 +197,17 @@ const app = new Elysia()
     });
   })
 
+  // Serve wireless phone camera sender page
+  .get("/cam", async () => {
+    const html = Bun.file(join(PROJECT_ROOT, "public", "cam.html"));
+    return new Response(html, {
+      headers: {
+        "content-type": "text/html; charset=utf-8",
+        "cache-control": "no-cache, no-store, must-revalidate",
+      },
+    });
+  })
+
   // API routes
   .use(authRoutes)
   .use(fileRoutes)
