@@ -1077,25 +1077,70 @@ describe("Folder Drag-and-Drop & Direct Folder Upload/Download", () => {
 });
 
 describe("React SPA Production Bundle & Static Delivery", () => {
-  it("verifies compiled dist/ bundle and root index.html exist", async () => {
+  it("verifies React SPA source index.html and compiled dist/ bundle when present", async () => {
+    const sourceHtmlFile = Bun.file("frontend/index.html");
+    expect(await sourceHtmlFile.exists()).toBe(true);
+    const sourceHtml = await sourceHtmlFile.text();
+    expect(sourceHtml).toContain('id="root"');
+    expect(sourceHtml).toContain('<script type="module"');
+
     const distHtmlFile = Bun.file("dist/index.html");
-    expect(await distHtmlFile.exists()).toBe(true);
-    const html = await distHtmlFile.text();
-    expect(html).toContain('id="root"');
-    expect(html).toContain('<script type="module"');
+    if (await distHtmlFile.exists()) {
+      const distHtml = await distHtmlFile.text();
+      expect(distHtml).toContain('id="root"');
+      expect(distHtml).toContain('<script type="module"');
+
+      const { app } = await import("../src/index");
+      const assetMatches = [...distHtml.matchAll(/(?:src|href)="(\/assets\/[^"]+)"/g)];
+      expect(assetMatches.length).toBeGreaterThan(0);
+      for (const match of assetMatches) {
+        const assetRes = await app.handle(new Request(`http://localhost${match[1]}`));
+        expect(assetRes.status).toBe(200);
+        expect(assetRes.headers.get("content-type")).toBeTruthy();
+      }
+    }
   });
 
-  it("serves React SPA HTML on root / and SPA routes (/player, /files, /schedule, /settings)", async () => {
+  it("serves SPA HTML on root / and all SPA routes (/player, /files, /schedule, /settings, /switcher)", async () => {
     const { app } = await import("../src/index");
+    const hasDist = await Bun.file("dist/index.html").exists();
 
-    const routes = ["/", "/player", "/files", "/schedule", "/settings"];
+    const routes = ["/", "/player", "/files", "/schedule", "/settings", "/switcher"];
     for (const route of routes) {
       const res = await app.handle(new Request(`http://localhost${route}`));
       expect(res.status).toBe(200);
       expect(res.headers.get("content-type")).toContain("text/html");
+      expect(res.headers.get("cache-control")).toBe("no-cache, no-store, must-revalidate");
       const text = await res.text();
-      expect(text).toContain('id="root"');
+      if (hasDist) {
+        expect(text).toContain('id="root"');
+      } else {
+        expect(text).toContain("FallingLight Media Controller");
+      }
     }
+  });
+
+  it("validates /assets/* requests against missing files, malformed encoding, and traversal", async () => {
+    const { app } = await import("../src/index");
+
+    expect((await app.handle(new Request("http://localhost/assets/does-not-exist.js"))).status).toBe(404);
+    expect((await app.handle(new Request("http://localhost/assets/"))).status).toBe(400);
+    expect((await app.handle(new Request("http://localhost/assets/%E0%A4%A"))).status).toBe(400);
+    expect((await app.handle(new Request("http://localhost/assets/..%2Findex.html"))).status).toBe(400);
+    expect((await app.handle(new Request("http://localhost/assets/sub%5Cfile.js"))).status).toBe(400);
+    expect((await app.handle(new Request("http://localhost/assets/%2Fetc%2Fpasswd"))).status).toBe(400);
+  });
+
+  it("rejects empty subpath and traversal attempts on /uploads/* via isWithinUploadsDir", async () => {
+    const { app } = await import("../src/index");
+
+    const rootRes = await app.handle(new Request("http://localhost/uploads/"));
+    expect([400, 403]).toContain(rootRes.status);
+
+    expect((await app.handle(new Request("http://localhost/uploads/..%2Fpackage.json"))).status).toBe(400);
+    expect((await app.handle(new Request("http://localhost/uploads/sub%5Csecret.mp3"))).status).toBe(400);
+    expect((await app.handle(new Request("http://localhost/uploads/%2Fetc%2Fpasswd"))).status).toBe(400);
+    expect((await app.handle(new Request("http://localhost/uploads/%E0%A4%A"))).status).toBe(400);
   });
 
   it("preserves streaming receiver endpoints while serving React SPA", async () => {

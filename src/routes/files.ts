@@ -12,6 +12,7 @@ import {
   moveFile,
   saveUploadedFile,
   isAllowedExtension,
+  sanitizeFolderName,
 } from "../utils/storage";
 import { getVideoThumbnailPath } from "../utils/transcoder";
 
@@ -50,12 +51,17 @@ export const fileRoutes = requireAuth(
   // POST /api/files/upload — Upload media file(s) into root or specific folder
   .post("/upload", async ({ body, set }) => {
     const file = body.file;
-    const folder = (body.folder as string) || "";
-
     if (!file) {
       set.status = 400;
       return { error: "No file provided" };
     }
+
+    const rawFolder = typeof body.folder === "string" ? body.folder : "";
+    if (rawFolder !== "" && !sanitizeFolderName(rawFolder)) {
+      set.status = 400;
+      return { error: "Invalid target folder" };
+    }
+    const folder = rawFolder;
 
     // Handle single file or array
     const files = Array.isArray(file) ? file : [file];
@@ -93,6 +99,15 @@ export const fileRoutes = requireAuth(
   // POST /api/files/folder — Create a new folder
   .post("/folder", async ({ body, set }) => {
     const { name, parent } = body;
+    const safeName = sanitizeFolderName(name);
+    if (!safeName) {
+      set.status = 400;
+      return { error: "Invalid folder name or path" };
+    }
+    if (parent !== undefined && parent !== "" && !sanitizeFolderName(parent)) {
+      set.status = 400;
+      return { error: "Invalid folder name or path" };
+    }
     const folderPath = parent ? `${parent}/${name}` : name;
     const success = await createFolder(folderPath);
     if (!success) {

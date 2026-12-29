@@ -9,12 +9,9 @@ import {
   Upload,
   Trash2,
   Edit2,
-  Clock,
   Music,
   CheckCircle2,
   AlertCircle,
-  Volume2,
-  Repeat,
   Play,
 } from 'lucide-react';
 import { schedulerEngine } from '../services/scheduler-engine';
@@ -40,7 +37,6 @@ const DAY_KEY_MAP: Record<string, string> = {
 export default function SchedulerDeck() {
   const {
     schedules,
-    isLoading,
     loadSchedules,
     deleteSchedule,
     toggleSchedule,

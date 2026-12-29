@@ -13,6 +13,7 @@ import {
   broadcastToReceivers,
   relayToController,
   ensureStreamingRoom,
+  hasStreamingReceivers,
 } from "../routes/streaming";
 
 /**
@@ -68,6 +69,9 @@ export async function checkAndRunSchedules(customDate?: Date): Promise<ScheduleJ
     if (!job.enabled) continue;
     if (job.time !== timeStr) continue;
 
+    const cleanFilename = typeof job.filename === "string" ? job.filename.trim() : "";
+    if (!cleanFilename) continue;
+
     const firedKey = `${job.id}_${todayDate}_${job.time}`;
     if (firedHistory.has(firedKey)) continue;
 
@@ -84,29 +88,31 @@ export async function checkAndRunSchedules(customDate?: Date): Promise<ScheduleJ
       firedHistory.add(firedKey);
       triggered.push(job);
       console.log(
-        `[SchedulerDaemon] 🔔 Triggering schedule: "${job.name}" (${job.filename}) at ${job.time} (Vol: ${job.volume}%, Loop: ${job.loop})`
+        `[SchedulerDaemon] 🔔 Triggering schedule: "${job.name}" (${cleanFilename}) at ${job.time} (Vol: ${job.volume}%, Loop: ${job.loop})`
       );
 
       // 1. Notify connected controller
-      relayToController({
+      const notifiedController = relayToController({
         type: "scheduler_trigger",
         job,
       });
 
-      // 2. Broadcast directly to all receiver speakers/displays
-      ensureStreamingRoom();
-      const targetVol = job.volume ?? 80;
-      broadcastToReceivers({
-        type: "volume",
-        level: targetVol,
-        volume: targetVol,
-      });
-      broadcastToReceivers({
-        type: "play",
-        filename: job.filename,
-        loop: job.loop ?? 1,
-        isVideo: isVideoPath(job.filename),
-      });
+      // 2. Broadcast directly to receiver speakers/displays only in headless mode
+      if (!notifiedController && hasStreamingReceivers()) {
+        ensureStreamingRoom();
+        const targetVol = job.volume ?? 80;
+        broadcastToReceivers({
+          type: "volume",
+          level: targetVol,
+          volume: targetVol,
+        });
+        broadcastToReceivers({
+          type: "play",
+          filename: cleanFilename,
+          loop: job.loop ?? 1,
+          isVideo: isVideoPath(cleanFilename),
+        });
+      }
     }
   }
 

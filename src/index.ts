@@ -14,8 +14,8 @@ import { youtubeRoutes } from "./routes/youtube";
 import { streamingRoutes } from "./routes/streaming";
 import { switcherRoutes } from "./routes/switcher";
 import { startSchedulerDaemon } from "./services/scheduler-daemon";
-import { initStorage, UPLOADS_DIR } from "./utils/storage";
-import { join, resolve } from "node:path";
+import { initStorage, isWithinUploadsDir, UPLOADS_DIR } from "./utils/storage";
+import { join, resolve, sep } from "node:path";
 
 const PORT = process.env.PORT ?? 6140;
 const PROJECT_ROOT = import.meta.dir.replace(/[/\\]src$/, "");
@@ -23,21 +23,60 @@ const PROJECT_ROOT = import.meta.dir.replace(/[/\\]src$/, "");
 // Initialize storage directories
 await initStorage();
 
-const DIST_DIR = join(PROJECT_ROOT, "dist");
-const PUBLIC_DIR = join(PROJECT_ROOT, "public");
-const hasDist = await Bun.file(join(DIST_DIR, "index.html")).exists();
+const DIST_DIR = resolve(PROJECT_ROOT, "dist");
+const DIST_ASSETS_DIR = resolve(DIST_DIR, "assets");
+const DIST_ASSETS_PREFIX = DIST_ASSETS_DIR.endsWith(sep) ? DIST_ASSETS_DIR : DIST_ASSETS_DIR + sep;
+const PUBLIC_DIR = resolve(PROJECT_ROOT, "public");
+
+async function serveSpaIndex(): Promise<Response> {
+  const distIndex = Bun.file(join(DIST_DIR, "index.html"));
+  const indexFile = (await distIndex.exists()) ? distIndex : Bun.file(join(PUBLIC_DIR, "index.html"));
+  return new Response(indexFile, {
+    headers: {
+      "content-type": "text/html; charset=utf-8",
+      "cache-control": "no-cache, no-store, must-revalidate",
+      "pragma": "no-cache",
+      "expires": "0",
+    },
+  });
+}
 
 const app = new Elysia()
 
-  // Serve static assets from dist/assets (React 19 + Vite SPA) if built
-  .use(
-    hasDist
-      ? staticPlugin({
-          assets: join(DIST_DIR, "assets"),
-          prefix: "/assets",
-        })
-      : (a) => a
-  )
+  // Serve static assets from dist/assets (React 19 + Vite SPA) dynamically if built
+  .get("/assets/*", async ({ params, set }) => {
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(params["*"]);
+    } catch {
+      set.status = 400;
+      return "Invalid asset path";
+    }
+
+    if (!decoded || decoded.includes("..") || decoded.startsWith("/") || decoded.includes("\\")) {
+      set.status = 400;
+      return "Invalid asset path";
+    }
+
+    const assetPath = resolve(DIST_ASSETS_DIR, decoded);
+    if (!assetPath.startsWith(DIST_ASSETS_PREFIX)) {
+      set.status = 403;
+      return "Forbidden";
+    }
+
+    const file = Bun.file(assetPath);
+    if (!(await file.exists())) {
+      set.status = 404;
+      return "Not Found";
+    }
+
+    return new Response(file, {
+      headers: {
+        "content-type": file.type || "application/octet-stream",
+        "cache-control": "public, max-age=86400",
+      },
+    });
+  })
 
   // Serve static fallback from public/ (stream receiver assets & legacy files)
   .use(
@@ -47,75 +86,13 @@ const app = new Elysia()
     })
   )
 
-  // Serve main SPA application root
-  .get("/", async () => {
-    const filePath = hasDist ? join(DIST_DIR, "index.html") : join(PUBLIC_DIR, "index.html");
-    return new Response(Bun.file(filePath), {
-      headers: {
-        "content-type": "text/html; charset=utf-8",
-        "cache-control": "no-cache, no-store, must-revalidate",
-        "pragma": "no-cache",
-        "expires": "0",
-      },
-    });
-  })
-
-  // SPA Route Fallbacks
-  .get("/player", async () => {
-    const filePath = hasDist ? join(DIST_DIR, "index.html") : join(PUBLIC_DIR, "index.html");
-    return new Response(Bun.file(filePath), {
-      headers: {
-        "content-type": "text/html; charset=utf-8",
-        "cache-control": "no-cache, no-store, must-revalidate",
-        "pragma": "no-cache",
-        "expires": "0",
-      },
-    });
-  })
-  .get("/files", async () => {
-    const filePath = hasDist ? join(DIST_DIR, "index.html") : join(PUBLIC_DIR, "index.html");
-    return new Response(Bun.file(filePath), {
-      headers: {
-        "content-type": "text/html; charset=utf-8",
-        "cache-control": "no-cache, no-store, must-revalidate",
-        "pragma": "no-cache",
-        "expires": "0",
-      },
-    });
-  })
-  .get("/schedule", async () => {
-    const filePath = hasDist ? join(DIST_DIR, "index.html") : join(PUBLIC_DIR, "index.html");
-    return new Response(Bun.file(filePath), {
-      headers: {
-        "content-type": "text/html; charset=utf-8",
-        "cache-control": "no-cache, no-store, must-revalidate",
-        "pragma": "no-cache",
-        "expires": "0",
-      },
-    });
-  })
-  .get("/settings", async () => {
-    const filePath = hasDist ? join(DIST_DIR, "index.html") : join(PUBLIC_DIR, "index.html");
-    return new Response(Bun.file(filePath), {
-      headers: {
-        "content-type": "text/html; charset=utf-8",
-        "cache-control": "no-cache, no-store, must-revalidate",
-        "pragma": "no-cache",
-        "expires": "0",
-      },
-    });
-  })
-  .get("/switcher", async () => {
-    const filePath = hasDist ? join(DIST_DIR, "index.html") : join(PUBLIC_DIR, "index.html");
-    return new Response(Bun.file(filePath), {
-      headers: {
-        "content-type": "text/html; charset=utf-8",
-        "cache-control": "no-cache, no-store, must-revalidate",
-        "pragma": "no-cache",
-        "expires": "0",
-      },
-    });
-  })
+  // Serve main SPA application root and route fallbacks
+  .get("/", serveSpaIndex)
+  .get("/player", serveSpaIndex)
+  .get("/files", serveSpaIndex)
+  .get("/schedule", serveSpaIndex)
+  .get("/settings", serveSpaIndex)
+  .get("/switcher", serveSpaIndex)
 
   // Serve uploaded media files from uploads/ with Unicode, nested folders & Range support
   .get("/uploads/*", async ({ params, set }) => {
@@ -133,7 +110,7 @@ const app = new Elysia()
       return "Invalid filename";
     }
     const filePath = resolve(UPLOADS_DIR, decoded);
-    if (!filePath.startsWith(UPLOADS_DIR)) {
+    if (!isWithinUploadsDir(filePath, false)) {
       set.status = 403;
       return "Forbidden";
     }

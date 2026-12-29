@@ -16,7 +16,7 @@ export const settingsRoutes = requireAuth(
   })
 
   // POST /api/settings — Update app settings
-  .post("/", async ({ body, set }) => {
+  .post("/", async ({ body }) => {
     await saveSettings(body);
     return { success: true };
   }, {

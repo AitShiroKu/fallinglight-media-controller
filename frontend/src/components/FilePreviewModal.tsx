@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { FileItem } from '../stores/useFileStore';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { useI18n } from '../services/i18n';

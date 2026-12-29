@@ -1,4 +1,3 @@
-import React from 'react';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { usePlaylistStore } from '../stores/usePlaylistStore';
 import { useI18n } from '../services/i18n';
@@ -14,9 +13,7 @@ import {
   Mic,
   Volume2,
   VolumeX,
-  Radio,
   Disc3,
-  Flame,
 } from 'lucide-react';
 
 function PlayerSeekbar() {

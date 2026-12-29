@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useStreamingStore } from '../stores/useStreamingStore';
 import { useI18n } from '../services/i18n';
 import {
@@ -6,9 +6,6 @@ import {
   X,
   RefreshCw,
   Trash2,
-  AlertTriangle,
-  Clock,
-  Radio,
   Users,
 } from 'lucide-react';
 
