@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useI18n } from './services/i18n';
 import { useAuthStore } from './stores/useAuthStore';
 import { usePlayerStore } from './stores/usePlayerStore';
@@ -80,7 +80,7 @@ export default function App() {
   };
 
   const { isDucked, toggleDucking } = usePlayerStore();
-  const { items: playlistItems, currentIndex } = usePlaylistStore();
+  const { items: playlistItems } = usePlaylistStore();
   const { files, folders, loadFiles } = useFileStore();
   const { settings, loadSettings } = useSettingsStore();
   const { isStreaming, receiverCount, checkStatus } = useStreamingStore();

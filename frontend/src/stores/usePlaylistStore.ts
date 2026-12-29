@@ -211,7 +211,7 @@ export const usePlaylistStore = create<PlaylistState>((set, get) => ({
     },
 
     previous: () => {
-      const { items, currentIndex, playIndex } = get();
+      const { currentIndex, playIndex } = get();
       const prevIdx = currentIndex - 1;
       if (prevIdx >= 0) {
         playIndex(prevIdx);

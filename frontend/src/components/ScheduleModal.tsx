@@ -9,8 +9,6 @@ import {
   Volume2,
   Repeat,
   X,
-  Plus,
-  Check,
 } from 'lucide-react';
 
 interface ScheduleModalProps {

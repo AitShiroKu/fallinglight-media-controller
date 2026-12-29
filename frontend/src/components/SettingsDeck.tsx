@@ -10,12 +10,8 @@ import {
   Copy,
   Check,
   Activity,
-  Volume2,
   Sliders,
-  Sparkles,
-  AlertCircle,
   CheckCircle2,
-  ShieldAlert,
 } from 'lucide-react';
 
 export default function SettingsDeck() {

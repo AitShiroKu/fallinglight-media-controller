@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { audioEngine, VUData } from '../services/audio-engine';
+import { audioEngine } from '../services/audio-engine';
 import { streamController } from '../services/stream-controller';
 import { usePlaylistStore } from './usePlaylistStore';
 

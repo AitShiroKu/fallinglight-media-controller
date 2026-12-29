@@ -1,5 +1,5 @@
 import React, { useRef, useState } from 'react';
-import { usePlaylistStore, PlaylistItem } from '../stores/usePlaylistStore';
+import { usePlaylistStore } from '../stores/usePlaylistStore';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { useI18n } from '../services/i18n';
 import {
@@ -10,7 +10,6 @@ import {
   Repeat,
   ArrowRightCircle,
   StopCircle,
-  Plus,
   Music,
   Video as VideoIcon,
 } from 'lucide-react';
