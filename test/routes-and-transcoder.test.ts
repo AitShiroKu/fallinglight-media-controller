@@ -17,6 +17,15 @@ import {
   SETTINGS_FILE,
   SCHEDULES_FILE,
   UPLOADS_DIR,
+  createFolder,
+  deleteFile,
+  deleteFolder,
+  hasReservedCacheSegment,
+  listFiles,
+  moveFile,
+  sanitizeFilePath,
+  sanitizeFolderName,
+  saveUploadedFile,
   type AppSettings,
   type ScheduleJob,
 } from "../src/utils/storage";
@@ -820,4 +829,269 @@ describe("Files Routes & Transcoder", () => {
       }
     }
   }, 20_000);
+
+  it("guards internal cache dirs and hardens folder/file mutations (storage + routes)", async () => {
+    const bypassVariants = [
+      ".renditions",
+      ".thumbnails",
+      "..renditions",
+      "...thumbnails",
+      " .renditions ",
+      ".RENDITIONS",
+      "sub/..thumbnails",
+    ];
+    const invalidNonEmptyFolders = ["...", "   ", ...bypassVariants];
+
+    // Unit checks for reserved cache segment detection and sanitizers
+    expect(sanitizeFolderName("../../secret/folder")).toBe("secret/folder");
+    expect(hasReservedCacheSegment("regular/folder")).toBe(false);
+    expect(hasReservedCacheSegment("sub\\.renditions\\file.mp4")).toBe(true);
+    for (const variant of bypassVariants) {
+      expect(hasReservedCacheSegment(variant)).toBe(true);
+      expect(sanitizeFolderName(variant)).toBe("");
+      expect(sanitizeFilePath(`${variant}/clip.mp4`)).toBe("");
+    }
+
+    const suffix = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const parentName = `__rt_guard_parent_${suffix}`;
+    const parentDir = join(UPLOADS_DIR, parentName);
+    const subDir = join(parentDir, "sub");
+    const regularFileName = `__rt_guard_file_${suffix}.mp3`;
+    const regularFilePath = join(UPLOADS_DIR, regularFileName);
+    const nestedFileRel = `${parentName}/nested.mp3`;
+    const nestedFilePath = join(UPLOADS_DIR, nestedFileRel);
+    const rendDirExisted = existsSync(RENDITIONS_CACHE_DIR);
+    const thumbDirExisted = existsSync(THUMBNAILS_CACHE_DIR);
+    const rendFixture = join(RENDITIONS_CACHE_DIR, `__rt_guard_rend_${suffix}.mp4`);
+    const thumbFixture = join(THUMBNAILS_CACHE_DIR, `__rt_guard_thumb_${suffix}.jpg`);
+
+    try {
+      mkdirSync(subDir, { recursive: true });
+      mkdirSync(RENDITIONS_CACHE_DIR, { recursive: true });
+      mkdirSync(THUMBNAILS_CACHE_DIR, { recursive: true });
+      writeFileSync(regularFilePath, "fake-mp3-root");
+      writeFileSync(nestedFilePath, "fake-mp3-nested");
+      writeFileSync(rendFixture, "cached-rendition");
+      writeFileSync(thumbFixture, "cached-thumb");
+
+      // Unit checks: listFiles, createFolder, deleteFolder, deleteFile, moveFile, saveUploadedFile
+      for (const folder of invalidNonEmptyFolders) {
+        expect(await listFiles(folder)).toEqual([]);
+        expect(await createFolder(folder)).toBe(false);
+        expect(await deleteFolder(folder)).toBe(false);
+        expect(await deleteFile(`${folder}/file.mp4`)).toBe(false);
+        expect(await moveFile(regularFileName, folder)).toEqual({ success: false });
+        await expect(
+          saveUploadedFile(new File(["data"], "ok.mp3", { type: "audio/mpeg" }), folder)
+        ).rejects.toThrow("Invalid target directory");
+      }
+
+      // createFolder returns false on existing regular file (EEXIST)
+      expect(await createFolder(regularFileName)).toBe(false);
+      // deleteFolder returns false on nonexistent path and regular file
+      expect(await deleteFolder(`__rt_nonexistent_${suffix}`)).toBe(false);
+      expect(await deleteFolder(regularFileName)).toBe(false);
+      expect(existsSync(regularFilePath)).toBe(true);
+      // deleteFile returns false on directory
+      expect(await deleteFile(parentName)).toBe(false);
+      expect(existsSync(parentDir)).toBe(true);
+      // moveFile rejects directory source
+      expect(await moveFile(`${parentName}/sub`, "")).toEqual({ success: false });
+      expect(existsSync(subDir)).toBe(true);
+
+      // Route: DELETE /api/files/folder/<nonexistent> and <regular-file> return 400
+      const delMissingFolderRes = await testApp.handle(
+        new Request(`http://localhost/api/files/folder/__rt_nonexistent_${suffix}`, {
+          method: "DELETE",
+          headers: { Cookie: sessionCookie },
+        })
+      );
+      expect(delMissingFolderRes.status).toBe(400);
+
+      const delFileAsFolderRes = await testApp.handle(
+        new Request(`http://localhost/api/files/folder/${encodeURIComponent(regularFileName)}`, {
+          method: "DELETE",
+          headers: { Cookie: sessionCookie },
+        })
+      );
+      expect(delFileAsFolderRes.status).toBe(400);
+      expect(existsSync(regularFilePath)).toBe(true);
+
+      // Route: GET /api/files?folder=... returns empty array for cache dirs and invalid folders
+      for (const folder of invalidNonEmptyFolders) {
+        const listRes = await testApp.handle(
+          new Request(`http://localhost/api/files?folder=${encodeURIComponent(folder)}`, {
+            headers: { Cookie: sessionCookie },
+          })
+        );
+        expect(listRes.status).toBe(200);
+        const listData = (await listRes.json()) as { files: unknown[] };
+        expect(listData.files).toEqual([]);
+      }
+
+      // Route: POST /api/files/folder rejects invalid name (with valid parent) and invalid parent (with valid name)
+      for (const bad of invalidNonEmptyFolders) {
+        const badNameRes = await testApp.handle(
+          new Request("http://localhost/api/files/folder", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Cookie: sessionCookie,
+            },
+            body: JSON.stringify({ name: bad, parent: parentName }),
+          })
+        );
+        expect(badNameRes.status).toBe(400);
+
+        const badParentRes = await testApp.handle(
+          new Request("http://localhost/api/files/folder", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Cookie: sessionCookie,
+            },
+            body: JSON.stringify({ name: "valid_child", parent: bad }),
+          })
+        );
+        expect(badParentRes.status).toBe(400);
+      }
+
+      // Route: DELETE /api/files/folder/* rejects reserved cache bypass variants
+      for (const bad of bypassVariants) {
+        const delCacheRes = await testApp.handle(
+          new Request(`http://localhost/api/files/folder/${encodeURIComponent(bad)}`, {
+            method: "DELETE",
+            headers: { Cookie: sessionCookie },
+          })
+        );
+        expect(delCacheRes.status).toBe(400);
+      }
+      expect(existsSync(rendFixture)).toBe(true);
+      expect(existsSync(thumbFixture)).toBe(true);
+
+      // Route: POST /api/files/upload rejects reserved cache dirs and invalid non-empty folders
+      for (const bad of invalidNonEmptyFolders) {
+        const form = new FormData();
+        form.append("folder", bad);
+        form.append(
+          "file",
+          new File([new Uint8Array([0x01])], `__rt_blocked_${suffix}.mp3`, {
+            type: "audio/mpeg",
+          })
+        );
+        const uploadRes = await testApp.handle(
+          new Request("http://localhost/api/files/upload", {
+            method: "POST",
+            headers: { Cookie: sessionCookie },
+            body: form,
+          })
+        );
+        expect(uploadRes.status).toBe(400);
+      }
+
+      // Route: POST /api/files/move rejects directory source, reserved cache paths, and invalid non-empty targetFolder
+      const moveDirRes = await testApp.handle(
+        new Request("http://localhost/api/files/move", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Cookie: sessionCookie,
+          },
+          body: JSON.stringify({
+            filename: `${parentName}/sub`,
+            targetFolder: "",
+          }),
+        })
+      );
+      expect(moveDirRes.status).toBe(400);
+      expect(existsSync(subDir)).toBe(true);
+
+      for (const bad of invalidNonEmptyFolders) {
+        const moveBadTargetRes = await testApp.handle(
+          new Request("http://localhost/api/files/move", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Cookie: sessionCookie,
+            },
+            body: JSON.stringify({
+              filename: nestedFileRel,
+              targetFolder: bad,
+            }),
+          })
+        );
+        expect(moveBadTargetRes.status).toBe(400);
+        // Must NOT fall back to moving into root
+        expect(existsSync(nestedFilePath)).toBe(true);
+      }
+
+      for (const bad of bypassVariants) {
+        const moveBadSourceRes = await testApp.handle(
+          new Request("http://localhost/api/files/move", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Cookie: sessionCookie,
+            },
+            body: JSON.stringify({
+              filename: `${bad}/__rt_guard_rend_${suffix}.mp4`,
+              targetFolder: parentName,
+            }),
+          })
+        );
+        expect(moveBadSourceRes.status).toBe(400);
+      }
+
+      // Route: DELETE /api/files/* rejects reserved cache paths
+      for (const bad of bypassVariants) {
+        const fileName = bad.toLowerCase().includes("thumb")
+          ? `__rt_guard_thumb_${suffix}.jpg`
+          : `__rt_guard_rend_${suffix}.mp4`;
+        const delCacheFileRes = await testApp.handle(
+          new Request(`http://localhost/api/files/${encodeURIComponent(`${bad}/${fileName}`)}`, {
+            method: "DELETE",
+            headers: { Cookie: sessionCookie },
+          })
+        );
+        expect(delCacheFileRes.status).toBe(404);
+      }
+      expect(existsSync(rendFixture)).toBe(true);
+      expect(existsSync(thumbFixture)).toBe(true);
+
+      // Moving a regular file back to root (targetFolder: "") still succeeds
+      const moveToRootRes = await testApp.handle(
+        new Request("http://localhost/api/files/move", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Cookie: sessionCookie,
+          },
+          body: JSON.stringify({
+            filename: nestedFileRel,
+            targetFolder: "",
+          }),
+        })
+      );
+      expect(moveToRootRes.status).toBe(200);
+      const moveToRootData = (await moveToRootRes.json()) as {
+        success: boolean;
+        newPath: string;
+      };
+      expect(moveToRootData).toEqual({ success: true, newPath: "nested.mp3" });
+      cleanupPaths.add(join(UPLOADS_DIR, "nested.mp3"));
+    } finally {
+      rmSync(parentDir, { recursive: true, force: true });
+      rmSync(regularFilePath, { force: true });
+      rmSync(join(UPLOADS_DIR, "nested.mp3"), { force: true });
+      rmSync(rendFixture, { force: true });
+      rmSync(thumbFixture, { force: true });
+      cleanupPaths.delete(join(UPLOADS_DIR, "nested.mp3"));
+      if (!rendDirExisted) {
+        rmSync(RENDITIONS_CACHE_DIR, { recursive: true, force: true });
+      }
+      if (!thumbDirExisted) {
+        rmSync(THUMBNAILS_CACHE_DIR, { recursive: true, force: true });
+      }
+    }
+  });
 });

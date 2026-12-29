@@ -85,25 +85,43 @@ export function sanitizeFilename(name: string): string {
   return sanitized || "media_file";
 }
 
+const RESERVED_CACHE_DIRS = new Set([".renditions", ".thumbnails"]);
+
+function sanitizePathSegment(part: string): string {
+  return part
+    .replace(/[^a-zA-Z0-9_\-.\u0E00-\u0E7F\u3000-\u9FFF ]/g, "_")
+    .replace(/\.{2,}/g, ".")
+    .trim();
+}
+
+/** Return true if any path segment targets an internal cache directory. */
+export function hasReservedCacheSegment(rawPath: string): boolean {
+  if (!rawPath) return false;
+  return rawPath.split(/[/\\]+/).some((part) => {
+    const trimmed = part.trim().toLowerCase();
+    if (RESERVED_CACHE_DIRS.has(trimmed)) return true;
+    const sanitized = sanitizePathSegment(part).toLowerCase();
+    return RESERVED_CACHE_DIRS.has(sanitized);
+  });
+}
+
 /** Sanitize a folder name or subpath */
 export function sanitizeFolderName(folder: string): string {
-  if (!folder) return "";
-  const parts = folder.split(/[/\\]+/).map(p =>
-    p.replace(/[^a-zA-Z0-9_\-.\u0E00-\u0E7F\u3000-\u9FFF ]/g, "_")
-     .replace(/\.{2,}/g, ".")
-     .trim()
-  ).filter(p => p && p !== ".." && p !== ".");
+  if (!folder || hasReservedCacheSegment(folder)) return "";
+  const parts = folder
+    .split(/[/\\]+/)
+    .map(sanitizePathSegment)
+    .filter(p => p && p !== ".." && p !== ".");
   return parts.join("/");
 }
 
 /** Sanitize a relative file path (folder + filename) */
 export function sanitizeFilePath(filePath: string): string {
-  if (!filePath) return "";
-  const parts = filePath.split(/[/\\]+/).map(p =>
-    p.replace(/[^a-zA-Z0-9_\-.\u0E00-\u0E7F\u3000-\u9FFF ]/g, "_")
-     .replace(/\.{2,}/g, ".")
-     .trim()
-  ).filter(p => p && p !== ".." && p !== ".");
+  if (!filePath || hasReservedCacheSegment(filePath)) return "";
+  const parts = filePath
+    .split(/[/\\]+/)
+    .map(sanitizePathSegment)
+    .filter(p => p && p !== ".." && p !== ".");
   return parts.join("/");
 }
 
@@ -138,6 +156,9 @@ export async function listFiles(targetFolder: string = ""): Promise<FileInfo[]> 
   try {
     const files: FileInfo[] = [];
     const cleanFolder = sanitizeFolderName(targetFolder);
+    if (targetFolder !== "" && (hasReservedCacheSegment(targetFolder) || !cleanFolder)) {
+      return [];
+    }
     const startDir = cleanFolder ? resolve(UPLOADS_DIR, cleanFolder) : UPLOADS_DIR;
 
     if (!isWithinUploadsDir(startDir, true) || !(await exists(startDir))) {
@@ -230,8 +251,12 @@ export async function createFolder(folderPath: string): Promise<boolean> {
   if (!safe) return false;
   const targetDir = resolve(UPLOADS_DIR, safe);
   if (!isWithinUploadsDir(targetDir, false)) return false;
-  await mkdir(targetDir, { recursive: true });
-  return true;
+  try {
+    await mkdir(targetDir, { recursive: true });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export async function deleteFolder(folderPath: string): Promise<boolean> {
@@ -240,7 +265,9 @@ export async function deleteFolder(folderPath: string): Promise<boolean> {
   const targetDir = resolve(UPLOADS_DIR, safe);
   if (!isWithinUploadsDir(targetDir, false)) return false;
   try {
-    await rm(targetDir, { recursive: true, force: true });
+    const info = await stat(targetDir);
+    if (!info.isDirectory()) return false;
+    await rm(targetDir, { recursive: true });
     return true;
   } catch {
     return false;
@@ -262,11 +289,20 @@ export async function deleteFile(filePath: string): Promise<boolean> {
 
 export async function moveFile(sourceRelativePath: string, targetFolder: string): Promise<{ success: boolean; newPath?: string }> {
   const safeSource = sanitizeFilePath(sourceRelativePath);
-  const safeTargetFolder = sanitizeFolderName(targetFolder);
   if (!safeSource) return { success: false };
 
+  const safeTargetFolder = sanitizeFolderName(targetFolder);
+  if (targetFolder !== "" && !safeTargetFolder) return { success: false };
+
   const sourceFile = resolve(UPLOADS_DIR, safeSource);
-  if (!isWithinUploadsDir(sourceFile, false) || !(await exists(sourceFile))) {
+  if (!isWithinUploadsDir(sourceFile, false)) {
+    return { success: false };
+  }
+
+  try {
+    const sourceStat = await stat(sourceFile);
+    if (!sourceStat.isFile()) return { success: false };
+  } catch {
     return { success: false };
   }
 
@@ -274,17 +310,22 @@ export async function moveFile(sourceRelativePath: string, targetFolder: string)
   const targetDir = safeTargetFolder ? resolve(UPLOADS_DIR, safeTargetFolder) : UPLOADS_DIR;
   if (!isWithinUploadsDir(targetDir, true)) return { success: false };
 
-  await mkdir(targetDir, { recursive: true });
   const destinationFile = resolve(targetDir, fileName);
   if (!isWithinUploadsDir(destinationFile, false)) return { success: false };
 
-  await rename(sourceFile, destinationFile);
-  const newRelPath = safeTargetFolder ? `${safeTargetFolder}/${fileName}` : fileName;
-  return { success: true, newPath: newRelPath };
+  try {
+    await mkdir(targetDir, { recursive: true });
+    await rename(sourceFile, destinationFile);
+    const newRelPath = safeTargetFolder ? `${safeTargetFolder}/${fileName}` : fileName;
+    return { success: true, newPath: newRelPath };
+  } catch {
+    return { success: false };
+  }
 }
 
 export async function saveUploadedFile(file: File, folder: string = ""): Promise<string> {
   const safeFolder = sanitizeFolderName(folder);
+  if (folder !== "" && !safeFolder) throw new Error("Invalid target directory");
   const targetDir = safeFolder ? resolve(UPLOADS_DIR, safeFolder) : UPLOADS_DIR;
   if (!isWithinUploadsDir(targetDir, true)) throw new Error("Invalid target directory");
 
