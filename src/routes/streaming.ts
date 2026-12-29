@@ -14,11 +14,16 @@ interface StreamingRoom {
   id: string;
   createdAt: number;
   controllerWs: any | null;
-  receivers: Set<any>;          // Multiple receivers supported
+  controllerKey: any | null;
+  receivers: Map<any, any>;     // Multiple receivers supported, keyed by socket identity
 }
 
 let activeRoom: StreamingRoom | null = null;
-const standbyReceivers = new Set<any>();
+const standbyReceivers = new Map<any, any>();
+
+function getSocketKey(ws: any): any {
+  return ws?.id ?? ws?.raw ?? ws;
+}
 
 function generateRoomId(): string {
   return Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
@@ -33,21 +38,22 @@ function isSocketAlive(ws: any): boolean {
 }
 
 function pruneDeadSockets() {
-  for (const receiver of Array.from(standbyReceivers)) {
+  for (const [key, receiver] of Array.from(standbyReceivers.entries())) {
     if (!isSocketAlive(receiver)) {
       try { receiver.close(); } catch {}
-      standbyReceivers.delete(receiver);
+      standbyReceivers.delete(key);
     }
   }
   if (!activeRoom) return;
-  for (const receiver of Array.from(activeRoom.receivers)) {
+  for (const [key, receiver] of Array.from(activeRoom.receivers.entries())) {
     if (!isSocketAlive(receiver)) {
       try { receiver.close(); } catch {}
-      activeRoom.receivers.delete(receiver);
+      activeRoom.receivers.delete(key);
     }
   }
   if (activeRoom.controllerWs && !isSocketAlive(activeRoom.controllerWs)) {
     activeRoom.controllerWs = null;
+    activeRoom.controllerKey = null;
   }
 }
 
@@ -66,9 +72,9 @@ function sendTo(ws: any, data: object): boolean {
 export function broadcastToReceivers(data: object) {
   if (!activeRoom) return;
   pruneDeadSockets();
-  for (const receiver of Array.from(activeRoom.receivers)) {
+  for (const [key, receiver] of Array.from(activeRoom.receivers.entries())) {
     if (!sendTo(receiver, data)) {
-      activeRoom.receivers.delete(receiver);
+      activeRoom.receivers.delete(key);
     }
   }
 }
@@ -78,9 +84,11 @@ export function relayToController(data: object) {
     if (isSocketAlive(activeRoom.controllerWs)) {
       if (!sendTo(activeRoom.controllerWs, data)) {
         activeRoom.controllerWs = null;
+        activeRoom.controllerKey = null;
       }
     } else {
       activeRoom.controllerWs = null;
+      activeRoom.controllerKey = null;
     }
   }
 }
@@ -92,24 +100,43 @@ export function ensureStreamingRoom(): StreamingRoom {
       id: generateRoomId(),
       createdAt: Date.now(),
       controllerWs: null,
-      receivers: new Set(),
+      controllerKey: null,
+      receivers: new Map(),
     };
   }
 
   // Auto-migrate any speaker PCs waiting in the standby pool
-  for (const ws of Array.from(standbyReceivers)) {
+  for (const [key, ws] of Array.from(standbyReceivers.entries())) {
     if (isSocketAlive(ws)) {
-      activeRoom.receivers.add(ws);
+      activeRoom.receivers.set(key, ws);
       sendTo(ws, {
         type: "room_ready",
         roomId: activeRoom.id,
         role: "receiver",
       });
     }
-    standbyReceivers.delete(ws);
+    standbyReceivers.delete(key);
   }
 
   return activeRoom;
+}
+
+/** Reset streaming state (primarily for tests & clean teardown) */
+export function resetStreamingState() {
+  for (const ws of standbyReceivers.values()) {
+    try { ws.close(); } catch {}
+  }
+  standbyReceivers.clear();
+
+  if (activeRoom) {
+    for (const receiver of activeRoom.receivers.values()) {
+      try { receiver.close(); } catch {}
+    }
+    if (activeRoom.controllerWs) {
+      try { activeRoom.controllerWs.close(); } catch {}
+    }
+    activeRoom = null;
+  }
 }
 
 // ── Public API (no auth — for receiver page) ────────────────
@@ -181,10 +208,10 @@ const streamingApi = requireAuth(
   .post("/disable", () => {
     if (activeRoom) {
       // Gracefully move active receivers back to standby pool so they don't disconnect
-      for (const receiver of activeRoom.receivers) {
+      for (const [key, receiver] of activeRoom.receivers.entries()) {
         if (isSocketAlive(receiver)) {
           sendTo(receiver, { type: "room_closed", standby: true });
-          standbyReceivers.add(receiver);
+          standbyReceivers.set(key, receiver);
         }
       }
       if (activeRoom.controllerWs) {
@@ -206,7 +233,7 @@ const streamingApi = requireAuth(
         controllerConnected: false,
         receiverCount: standbyReceivers.size,
         standbyCount: standbyReceivers.size,
-        receivers: Array.from(standbyReceivers).map((r: any, idx: number) => ({
+        receivers: Array.from(standbyReceivers.values()).map((r: any, idx: number) => ({
           index: idx + 1,
           readyState: r.readyState ?? r.raw?.readyState ?? 1,
           remoteAddress: r.remoteAddress || "standby",
@@ -223,7 +250,7 @@ const streamingApi = requireAuth(
       controllerConnected: !!(activeRoom.controllerWs && isSocketAlive(activeRoom.controllerWs)),
       receiverCount: activeRoom.receivers.size,
       standbyCount: standbyReceivers.size,
-      receivers: Array.from(activeRoom.receivers).map((r: any, idx: number) => ({
+      receivers: Array.from(activeRoom.receivers.values()).map((r: any, idx: number) => ({
         index: idx + 1,
         readyState: r.readyState ?? r.raw?.readyState ?? 1,
         remoteAddress: r.remoteAddress || "connected",
@@ -234,13 +261,13 @@ const streamingApi = requireAuth(
 
   // POST /api/streaming/reset — Forcefully reset room, terminate zombie sockets, clear state
   .post("/reset", () => {
-    for (const ws of Array.from(standbyReceivers)) {
+    for (const ws of Array.from(standbyReceivers.values())) {
       try { ws.close(); } catch {}
     }
     standbyReceivers.clear();
 
     if (activeRoom) {
-      for (const receiver of activeRoom.receivers) {
+      for (const receiver of activeRoom.receivers.values()) {
         sendTo(receiver, { type: "room_closed", reason: "reset_requested" });
         try { receiver.close(); } catch {}
       }
@@ -276,6 +303,7 @@ const streamingWs = new Elysia()
 
     async open(ws) {
       const { role, room, token } = ws.data.query;
+      const wsKey = getSocketKey(ws);
 
       // Controller must have valid auth token (query param or secure cookie)
       if (role === "controller") {
@@ -287,7 +315,9 @@ const streamingWs = new Elysia()
           const rawCookie = (ws.data as any).headers?.cookie || (ws.data as any).headers?.get?.("cookie");
           if (rawCookie && typeof rawCookie === "string") {
             const m = rawCookie.match(/(?:^|;\s*)session=([^;]+)/);
-            if (m) authToken = decodeURIComponent(m[1]);
+            if (m) {
+              try { authToken = decodeURIComponent(m[1]); } catch { authToken = m[1]; }
+            }
           }
         }
 
@@ -302,32 +332,37 @@ const streamingWs = new Elysia()
             id: (room && room !== "default" && room !== "auto") ? room : generateRoomId(),
             createdAt: Date.now(),
             controllerWs: null,
-            receivers: new Set(),
+            controllerKey: null,
+            receivers: new Map(),
           };
         }
 
         // Migrate any waiting standby receivers into active room
-        for (const rWs of Array.from(standbyReceivers)) {
+        for (const [key, rWs] of Array.from(standbyReceivers.entries())) {
           if (isSocketAlive(rWs)) {
-            activeRoom.receivers.add(rWs);
+            activeRoom.receivers.set(key, rWs);
             sendTo(rWs, { type: "room_ready", roomId: activeRoom.id, role: "receiver" });
           }
-          standbyReceivers.delete(rWs);
+          standbyReceivers.delete(key);
         }
 
-        if (activeRoom.controllerWs && activeRoom.controllerWs !== ws) {
+        const prevController =
+          activeRoom.controllerWs && activeRoom.controllerKey !== wsKey
+            ? activeRoom.controllerWs
+            : null;
+        activeRoom.controllerWs = ws;
+        activeRoom.controllerKey = wsKey;
+        if (prevController) {
           try {
-            activeRoom.controllerWs.close();
+            prevController.close();
           } catch {}
         }
-
-        activeRoom.controllerWs = ws;
         sendTo(ws, { type: "connected", role: "controller", roomId: activeRoom.id });
 
         pruneDeadSockets();
 
         // Notify all existing receivers that Controller is connected!
-        for (const receiver of activeRoom.receivers) {
+        for (const receiver of activeRoom.receivers.values()) {
           sendTo(receiver, { type: "peer_connected", role: "controller" });
         }
         // Tell controller how many receivers are connected
@@ -338,7 +373,7 @@ const streamingWs = new Elysia()
       } else if (role === "receiver") {
         // Receiver connects (no auth required)
         if (activeRoom) {
-          activeRoom.receivers.add(ws);
+          activeRoom.receivers.set(wsKey, ws);
           sendTo(ws, { type: "connected", role: "receiver", roomId: activeRoom.id });
 
           // Notify controller about new receiver
@@ -352,7 +387,7 @@ const streamingWs = new Elysia()
           }
         } else {
           // No room yet — keep in standby pool so speaker PC remains ready!
-          standbyReceivers.add(ws);
+          standbyReceivers.set(wsKey, ws);
           sendTo(ws, {
             type: "connected",
             role: "receiver",
@@ -384,31 +419,37 @@ const streamingWs = new Elysia()
       if (!activeRoom) return;
 
       const { role } = ws.data.query;
+      const wsKey = getSocketKey(ws);
 
       if (role === "controller") {
+        if (activeRoom.controllerKey !== wsKey) return;
         // Relay commands from Controller → all Receivers
         broadcastToReceivers(data);
       } else if (role === "receiver") {
+        if (!activeRoom.receivers.has(wsKey)) return;
         // Relay state updates from Receiver → Controller
         relayToController(data);
       }
     },
 
     close(ws) {
-      standbyReceivers.delete(ws);
+      const wsKey = getSocketKey(ws);
+      standbyReceivers.delete(wsKey);
       if (!activeRoom) return;
 
       const { role } = ws.data.query;
 
-      if (role === "controller" && activeRoom.controllerWs === ws) {
-        activeRoom.controllerWs = null;
-        // Notify all receivers
-        broadcastToReceivers({ type: "peer_disconnected", role: "controller" });
-
+      if (role === "controller") {
+        if (activeRoom.controllerKey === wsKey) {
+          activeRoom.controllerWs = null;
+          activeRoom.controllerKey = null;
+          // Notify all receivers
+          broadcastToReceivers({ type: "peer_disconnected", role: "controller" });
+        }
       } else if (role === "receiver") {
-        activeRoom.receivers.delete(ws);
+        const removed = activeRoom.receivers.delete(wsKey);
         // Notify controller
-        if (activeRoom.controllerWs) {
+        if (removed && activeRoom.controllerWs) {
           sendTo(activeRoom.controllerWs, {
             type: "peer_disconnected",
             role: "receiver",
