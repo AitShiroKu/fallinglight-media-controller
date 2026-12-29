@@ -79,18 +79,22 @@ export function broadcastToReceivers(data: object) {
   }
 }
 
-export function relayToController(data: object) {
+export function relayToController(data: object): boolean {
   if (activeRoom?.controllerWs) {
     if (isSocketAlive(activeRoom.controllerWs)) {
-      if (!sendTo(activeRoom.controllerWs, data)) {
-        activeRoom.controllerWs = null;
-        activeRoom.controllerKey = null;
+      if (sendTo(activeRoom.controllerWs, data)) {
+        return true;
       }
-    } else {
-      activeRoom.controllerWs = null;
-      activeRoom.controllerKey = null;
     }
+    activeRoom.controllerWs = null;
+    activeRoom.controllerKey = null;
   }
+  return false;
+}
+
+export function hasStreamingReceivers(): boolean {
+  pruneDeadSockets();
+  return standbyReceivers.size > 0 || (activeRoom !== null && activeRoom.receivers.size > 0);
 }
 
 export function ensureStreamingRoom(): StreamingRoom {

@@ -1,8 +1,19 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from "bun:test";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { Elysia } from "elysia";
 import { authRoutes } from "../src/routes/auth";
 import { streamingRoutes, resetStreamingState } from "../src/routes/streaming";
 import { createSessionToken } from "../src/middleware/auth-guard";
+import {
+  DATA_DIR,
+  SCHEDULES_FILE,
+  saveSchedules,
+  type ScheduleJob,
+} from "../src/utils/storage";
+import {
+  checkAndRunSchedules,
+  clearFiredHistory,
+} from "../src/services/scheduler-daemon";
 
 // Helper to collect WebSocket messages cleanly with timeout
 class TestWsClient {
@@ -109,8 +120,14 @@ describe("Streaming WebSocket Lifecycle (/ws/streaming)", () => {
   let baseWsUrl = "";
   let validToken = "";
   let sessionCookie = "";
+  let schedulesFileExisted = false;
+  let schedulesFileSnapshot: Buffer | null = null;
 
   beforeAll(async () => {
+    schedulesFileExisted = existsSync(SCHEDULES_FILE);
+    schedulesFileSnapshot = schedulesFileExisted ? readFileSync(SCHEDULES_FILE) : null;
+    mkdirSync(DATA_DIR, { recursive: true });
+
     validToken = await createSessionToken();
     sessionCookie = `session=${encodeURIComponent(validToken)}`;
     serverApp = new Elysia().use(authRoutes).use(streamingRoutes).listen(0);
@@ -120,13 +137,20 @@ describe("Streaming WebSocket Lifecycle (/ws/streaming)", () => {
   });
 
   afterAll(() => {
+    clearFiredHistory();
     resetStreamingState();
+    if (schedulesFileExisted && schedulesFileSnapshot !== null) {
+      writeFileSync(SCHEDULES_FILE, schedulesFileSnapshot);
+    } else if (existsSync(SCHEDULES_FILE)) {
+      rmSync(SCHEDULES_FILE, { force: true });
+    }
     try {
       serverApp.stop();
     } catch {}
   });
 
   beforeEach(() => {
+    clearFiredHistory();
     resetStreamingState();
   });
 
@@ -344,5 +368,209 @@ describe("Streaming WebSocket Lifecycle (/ws/streaming)", () => {
     expect(msg).toEqual({ type: "error", message: "Unauthorized" });
     await controller.closePromise;
     expect(controller.closed).toBe(true);
+  });
+
+  describe("Scheduler daemon streaming coordination", () => {
+    it("does not create a phantom room when no controller or receivers are connected", async () => {
+      const fireDate = new Date(2026, 11, 30, 8, 15, 0);
+      const job: ScheduleJob = {
+        id: "coord-no-clients",
+        name: "No Clients Bell",
+        type: "daily",
+        time: "08:15",
+        filename: "bell.mp3",
+        volume: 75,
+        loop: 1,
+        enabled: true,
+      };
+      await saveSchedules([job]);
+
+      const triggered = await checkAndRunSchedules(fireDate);
+      expect(triggered).toHaveLength(1);
+      expect(triggered[0].id).toBe("coord-no-clients");
+
+      const res = await fetch(`${baseHttpUrl}/api/streaming/status`);
+      const status = await res.json();
+      expect(status.active).toBe(false);
+      expect(status.standbyCount).toBe(0);
+      expect(status.receiverCount).toBe(0);
+      expect(status.controllerConnected).toBe(false);
+    });
+
+    it("promotes standby receiver and broadcasts volume (with level) and play in headless mode", async () => {
+      const rx = new TestWsClient(`${baseWsUrl}/ws/streaming?role=receiver`);
+      const conn = await rx.nextMessage();
+      expect(conn.type).toBe("connected");
+      expect(conn.standby).toBe(true);
+
+      await waitForStatus(baseHttpUrl, (s) => s.standbyCount === 1);
+
+      const fireDate = new Date(2026, 11, 30, 9, 0, 0);
+      const job: ScheduleJob = {
+        id: "coord-headless",
+        name: "Headless Chime",
+        type: "daily",
+        time: "09:00",
+        filename: "chime.mp4",
+        volume: 65,
+        loop: 2,
+        enabled: true,
+      };
+      await saveSchedules([job]);
+
+      const triggered = await checkAndRunSchedules(fireDate);
+      expect(triggered).toHaveLength(1);
+      expect(triggered[0].id).toBe("coord-headless");
+
+      const roomReady = await rx.nextMessage();
+      expect(roomReady.type).toBe("room_ready");
+      expect(roomReady.role).toBe("receiver");
+
+      const volMsg = await rx.nextMessage();
+      expect(volMsg).toEqual({ type: "volume", level: 65, volume: 65 });
+
+      const playMsg = await rx.nextMessage();
+      expect(playMsg).toEqual({
+        type: "play",
+        filename: "chime.mp4",
+        loop: 2,
+        isVideo: true,
+      });
+
+      const status = await waitForStatus(baseHttpUrl, (s) => s.active === true);
+      expect(status.receiverCount).toBe(1);
+      expect(status.standbyCount).toBe(0);
+
+      rx.close();
+      await rx.closePromise;
+    });
+
+    it("delivers scheduler_trigger only to live controller without duplicate receiver broadcast, and falls back after controller disconnect", async () => {
+      const controller = new TestWsClient(
+        `${baseWsUrl}/ws/streaming?role=controller&token=${encodeURIComponent(validToken)}`
+      );
+      expect((await controller.nextMessage()).type).toBe("connected");
+
+      const rx = new TestWsClient(`${baseWsUrl}/ws/streaming?role=receiver`);
+      expect((await rx.nextMessage()).type).toBe("connected");
+      expect(await rx.nextMessage()).toEqual({ type: "peer_connected", role: "controller" });
+      expect(await controller.nextMessage()).toEqual({
+        type: "peer_connected",
+        role: "receiver",
+        count: 1,
+      });
+
+      const firstFire = new Date(2026, 11, 30, 10, 0, 0);
+      const firstJob: ScheduleJob = {
+        id: "coord-with-controller",
+        name: "Controller Managed",
+        type: "daily",
+        time: "10:00",
+        filename: "intro.mp3",
+        volume: 82,
+        loop: 1,
+        enabled: true,
+      };
+      await saveSchedules([firstJob]);
+
+      const firstTriggered = await checkAndRunSchedules(firstFire);
+      expect(firstTriggered).toHaveLength(1);
+      expect(firstTriggered[0].id).toBe("coord-with-controller");
+
+      const controllerMsg = await controller.nextMessage();
+      expect(controllerMsg).toEqual({
+        type: "scheduler_trigger",
+        job: firstJob,
+      });
+
+      // Receiver must NOT receive direct volume/play from the daemon
+      await rx.expectNoMessage(150);
+
+      // Disconnect controller; next scheduled job must fall back to direct receiver broadcast
+      controller.close();
+      await controller.closePromise;
+      expect(await rx.nextMessage()).toEqual({
+        type: "peer_disconnected",
+        role: "controller",
+      });
+      await waitForStatus(baseHttpUrl, (s) => s.controllerConnected === false);
+
+      const secondFire = new Date(2026, 11, 30, 10, 5, 0);
+      const secondJob: ScheduleJob = {
+        id: "coord-after-disconnect",
+        name: "Headless Fallback",
+        type: "daily",
+        time: "10:05",
+        filename: "fallback.mp3",
+        volume: 70,
+        loop: 3,
+        enabled: true,
+      };
+      await saveSchedules([secondJob]);
+
+      const secondTriggered = await checkAndRunSchedules(secondFire);
+      expect(secondTriggered).toHaveLength(1);
+      expect(secondTriggered[0].id).toBe("coord-after-disconnect");
+
+      expect(await rx.nextMessage()).toEqual({ type: "volume", level: 70, volume: 70 });
+      expect(await rx.nextMessage()).toEqual({
+        type: "play",
+        filename: "fallback.mp3",
+        loop: 3,
+        isVideo: false,
+      });
+
+      rx.close();
+      await rx.closePromise;
+    });
+
+    it("skips schedules with empty or whitespace-only filenames without WS traffic", async () => {
+      const controller = new TestWsClient(
+        `${baseWsUrl}/ws/streaming?role=controller&token=${encodeURIComponent(validToken)}`
+      );
+      expect((await controller.nextMessage()).type).toBe("connected");
+
+      const rx = new TestWsClient(`${baseWsUrl}/ws/streaming?role=receiver`);
+      expect((await rx.nextMessage()).type).toBe("connected");
+      expect(await rx.nextMessage()).toEqual({ type: "peer_connected", role: "controller" });
+      expect(await controller.nextMessage()).toEqual({
+        type: "peer_connected",
+        role: "receiver",
+        count: 1,
+      });
+
+      const fireDate = new Date(2026, 11, 30, 11, 0, 0);
+      await saveSchedules([
+        {
+          id: "coord-empty-filename",
+          name: "Empty",
+          type: "daily",
+          time: "11:00",
+          filename: "",
+          volume: 80,
+          loop: 1,
+          enabled: true,
+        },
+        {
+          id: "coord-whitespace-filename",
+          name: "Whitespace",
+          type: "daily",
+          time: "11:00",
+          filename: "   ",
+          volume: 80,
+          loop: 1,
+          enabled: true,
+        },
+      ]);
+
+      const triggered = await checkAndRunSchedules(fireDate);
+      expect(triggered).toEqual([]);
+
+      await Promise.all([controller.expectNoMessage(150), rx.expectNoMessage(150)]);
+
+      controller.close();
+      rx.close();
+      await Promise.all([controller.closePromise, rx.closePromise]);
+    });
   });
 });
