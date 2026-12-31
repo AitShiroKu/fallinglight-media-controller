@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Smartphone,
   QrCode,
@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { useI18n } from '../services/i18n';
 import { useSwitcherStore } from '../stores/useSwitcherStore';
+import { copyToClipboard } from '../utils/clipboard';
 import { generateQrPathData } from '../utils/qrcode';
 
 interface NetworkInfoResponse {
@@ -37,12 +38,10 @@ function isLoopbackHost(hostname: string): boolean {
 
 export default function PhoneCamModal({ isOpen, onClose }: PhoneCamModalProps) {
   const { t } = useI18n();
-  const {
-    phoneCameras,
-    broadcasterConnected,
-    ensurePhoneCamReady,
-    requestPhoneCameraOffer,
-  } = useSwitcherStore();
+  const phoneCameras = useSwitcherStore((s) => s.phoneCameras);
+  const broadcasterConnected = useSwitcherStore((s) => s.broadcasterConnected);
+  const ensurePhoneCamReady = useSwitcherStore((s) => s.ensurePhoneCamReady);
+  const requestPhoneCameraOffer = useSwitcherStore((s) => s.requestPhoneCameraOffer);
 
   const [networkInfo, setNetworkInfo] = useState<NetworkInfoResponse | null>(null);
   const [loadingNet, setLoadingNet] = useState(false);
@@ -142,18 +141,11 @@ export default function PhoneCamModal({ isOpen, onClose }: PhoneCamModalProps) {
   }, [camUrl]);
 
   const handleCopyUrl = async () => {
-    try {
-      await navigator.clipboard.writeText(camUrl);
-    } catch {
-      const input = document.createElement('input');
-      input.value = camUrl;
-      document.body.appendChild(input);
-      input.select();
-      document.execCommand('copy');
-      document.body.removeChild(input);
+    const ok = await copyToClipboard(camUrl);
+    if (ok) {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
     }
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
   };
 
   if (!isOpen) return null;

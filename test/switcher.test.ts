@@ -608,4 +608,44 @@ describe("Stream Receiver Live Switcher UI Integration", () => {
     expect(tsx).toContain("usePlayerStore");
     expect(tsx).toContain("player.pause()");
   });
+
+  it("isolates 15fps VU subscriptions to SwitcherAudioMixer and uses atomic selectors + copyToClipboard", async () => {
+    const files = [
+      "frontend/src/components/SwitcherDeck.tsx",
+      "frontend/src/components/PhoneCamModal.tsx",
+      "frontend/src/components/switcher/SwitcherAudioMixer.tsx",
+      "frontend/src/components/switcher/SwitcherScenesPanel.tsx",
+      "frontend/src/components/switcher/SwitcherLowerThirdPanel.tsx",
+      "frontend/src/components/switcher/SwitcherMediaPickerModal.tsx",
+    ];
+    for (const filePath of files) {
+      const src = await Bun.file(filePath).text();
+      expect(src).not.toMatch(/\buseSwitcherStore\s*\(\s*\)/);
+      expect(src).not.toMatch(/\buseFileStore\s*\(\s*\)/);
+      expect(src).not.toMatch(/\buse(Switcher|File)Store\s*\(\s*\([^)]*\)\s*=>\s*\(\s*\{/);
+      if (filePath.endsWith("SwitcherAudioMixer.tsx")) {
+        expect(src).toContain("useSwitcherStore((s) => s.audioChannels)");
+        expect(src).toContain("useSwitcherStore((s) => s.masterVu)");
+      } else {
+        expect(src).not.toContain("audioChannels");
+        expect(src).not.toContain("masterVu");
+      }
+    }
+
+    const deck = await Bun.file("frontend/src/components/SwitcherDeck.tsx").text();
+    expect(deck).not.toContain("useFileStore");
+    expect(deck).toContain("showMediaModal && (");
+    expect(deck).toContain("<SwitcherMediaPickerModal");
+
+    for (const copyFile of [
+      "frontend/src/components/SwitcherDeck.tsx",
+      "frontend/src/components/PhoneCamModal.tsx",
+    ]) {
+      const src = await Bun.file(copyFile).text();
+      expect(src).toContain("import { copyToClipboard } from '../utils/clipboard'");
+      expect(src).toContain("copyToClipboard(");
+      expect(src).not.toContain("document.execCommand");
+      expect(src).not.toContain("navigator.clipboard");
+    }
+  });
 });
