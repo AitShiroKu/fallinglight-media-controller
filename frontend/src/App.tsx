@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, useEffect, useState } from 'react';
 import { useI18n } from './services/i18n';
 import { useAuthStore } from './stores/useAuthStore';
 import { usePlayerStore } from './stores/usePlayerStore';
@@ -10,10 +10,10 @@ import { useStreamingStore } from './stores/useStreamingStore';
 import { useSwitcherStore } from './stores/useSwitcherStore';
 import PlayerDeck from './components/PlayerDeck';
 import PlaylistDeck from './components/PlaylistDeck';
-import FileManager from './components/FileManager';
-import SchedulerDeck from './components/SchedulerDeck';
-import SettingsDeck from './components/SettingsDeck';
-import SwitcherDeck from './components/SwitcherDeck';
+const FileManager = React.lazy(() => import('./components/FileManager'));
+const SchedulerDeck = React.lazy(() => import('./components/SchedulerDeck'));
+const SettingsDeck = React.lazy(() => import('./components/SettingsDeck'));
+const SwitcherDeck = React.lazy(() => import('./components/SwitcherDeck'));
 import AuthModal from './components/AuthModal';
 import { schedulerEngine } from './services/scheduler-engine';
 import {
@@ -46,10 +46,17 @@ function QuickVUBar() {
   );
 }
 
+type TabId = 'player' | 'switcher' | 'schedule' | 'files' | 'settings';
+type SecondaryTabId = 'files' | 'schedule' | 'settings';
+
+function isSecondaryTab(tab: TabId): tab is SecondaryTabId {
+  return tab === 'files' || tab === 'schedule' || tab === 'settings';
+}
+
 export default function App() {
   const { lang, toggleLang, t } = useI18n();
   const { isAuthenticated, checkAuth, logout } = useAuthStore();
-  const [activeTab, setActiveTab] = useState<'player' | 'switcher' | 'schedule' | 'files' | 'settings'>(() => {
+  const [activeTab, setActiveTab] = useState<TabId>(() => {
     const p = window.location.pathname;
     if (p.startsWith('/switcher')) return 'switcher';
     if (p.startsWith('/files')) return 'files';
@@ -57,6 +64,24 @@ export default function App() {
     if (p.startsWith('/settings')) return 'settings';
     return 'player';
   });
+  const [visitedTabs, setVisitedTabs] = useState<Set<SecondaryTabId>>(() => {
+    const initial = new Set<SecondaryTabId>();
+    if (isSecondaryTab(activeTab)) {
+      initial.add(activeTab);
+    }
+    return initial;
+  });
+
+  useEffect(() => {
+    if (isSecondaryTab(activeTab)) {
+      setVisitedTabs((prev) => {
+        if (prev.has(activeTab)) return prev;
+        const next = new Set(prev);
+        next.add(activeTab);
+        return next;
+      });
+    }
+  }, [activeTab]);
   const [clockTime, setClockTime] = useState('');
   const [scheduledAlert, setScheduledAlert] = useState<string | null>(null);
 
@@ -79,8 +104,9 @@ export default function App() {
     });
   };
 
-  const { isDucked, toggleDucking } = usePlayerStore();
-  const { items: playlistItems, currentIndex } = usePlaylistStore();
+  const isDucked = usePlayerStore((s) => s.isDucked);
+  const toggleDucking = usePlayerStore((s) => s.toggleDucking);
+  const playlistCount = usePlaylistStore((s) => s.items.length);
   const { files, folders, loadFiles } = useFileStore();
   const { settings, loadSettings } = useSettingsStore();
   const { isStreaming, receiverCount, checkStatus } = useStreamingStore();
@@ -378,17 +404,17 @@ export default function App() {
               </div>
               <div className="flex justify-between">
                 <span>Playlist Items:</span>
-                <span className="font-mono text-accent-light">{playlistItems.length}</span>
+                <span className="font-mono text-accent-light">{playlistCount}</span>
               </div>
             </div>
           ) : (
             <div
               className="mt-auto flex flex-col items-center gap-1 p-2 bg-dark-900/70 rounded-xl border border-dark-600/40 text-muted w-11 text-center cursor-default"
-              title={`Engine: Active | Files: ${files.length} | Folders: ${folders.length} | Playlist: ${playlistItems.length}`}
+              title={`Engine: Active | Files: ${files.length} | Folders: ${folders.length} | Playlist: ${playlistCount}`}
             >
               <Sparkles className="w-3.5 h-3.5 text-accent animate-pulse" />
               <span className="font-mono text-[9px] text-accent-light font-bold">
-                {playlistItems.length}
+                {playlistCount}
               </span>
             </div>
           )}
@@ -405,24 +431,38 @@ export default function App() {
           {/* Tab 2: Live Video Switcher Studio */}
           {(activeTab === 'switcher' || switcherLive) && (
             <div className={`flex-1 flex-col h-full overflow-hidden ${activeTab === 'switcher' ? 'flex' : 'hidden'}`}>
-              <SwitcherDeck />
+              <Suspense fallback={<div className="flex-1 flex items-center justify-center text-xs text-muted font-mono">Loading...</div>}>
+                <SwitcherDeck />
+              </Suspense>
             </div>
           )}
 
           {/* Tab 2: File Manager & YouTube Downloader */}
-          <div className={`flex-1 flex-col h-full overflow-hidden ${activeTab === 'files' ? 'flex' : 'hidden'}`}>
-            <FileManager onNavigateToPlayer={() => setActiveTab('player')} />
-          </div>
+          {(activeTab === 'files' || visitedTabs.has('files')) && (
+            <div className={`flex-1 flex-col h-full overflow-hidden ${activeTab === 'files' ? 'flex' : 'hidden'}`}>
+              <Suspense fallback={<div className="flex-1 flex items-center justify-center text-xs text-muted font-mono">Loading...</div>}>
+                <FileManager onNavigateToPlayer={() => setActiveTab('player')} />
+              </Suspense>
+            </div>
+          )}
 
           {/* Tab 3: Scheduler */}
-          <div className={`flex-1 flex-col h-full overflow-hidden ${activeTab === 'schedule' ? 'flex' : 'hidden'}`}>
-            <SchedulerDeck />
-          </div>
+          {(activeTab === 'schedule' || visitedTabs.has('schedule')) && (
+            <div className={`flex-1 flex-col h-full overflow-hidden ${activeTab === 'schedule' ? 'flex' : 'hidden'}`}>
+              <Suspense fallback={<div className="flex-1 flex items-center justify-center text-xs text-muted font-mono">Loading...</div>}>
+                <SchedulerDeck />
+              </Suspense>
+            </div>
+          )}
 
           {/* Tab 4: System Settings */}
-          <div className={`flex-1 flex-col h-full overflow-hidden ${activeTab === 'settings' ? 'flex' : 'hidden'}`}>
-            <SettingsDeck />
-          </div>
+          {(activeTab === 'settings' || visitedTabs.has('settings')) && (
+            <div className={`flex-1 flex-col h-full overflow-hidden ${activeTab === 'settings' ? 'flex' : 'hidden'}`}>
+              <Suspense fallback={<div className="flex-1 flex items-center justify-center text-xs text-muted font-mono">Loading...</div>}>
+                <SettingsDeck />
+              </Suspense>
+            </div>
+          )}
         </main>
       </div>
 

@@ -8,8 +8,12 @@ import {
   type ResolutionKey,
 } from '../services/switcher-engine';
 import { useSwitcherStore } from '../stores/useSwitcherStore';
-import { useFileStore } from '../stores/useFileStore';
+import { copyToClipboard } from '../utils/clipboard';
 import PhoneCamModal from './PhoneCamModal';
+import SwitcherAudioMixer from './switcher/SwitcherAudioMixer';
+import SwitcherScenesPanel from './switcher/SwitcherScenesPanel';
+import SwitcherLowerThirdPanel from './switcher/SwitcherLowerThirdPanel';
+import SwitcherMediaPickerModal from './switcher/SwitcherMediaPickerModal';
 import {
   MonitorUp,
   Camera,
@@ -21,33 +25,20 @@ import {
   Radio,
   Square,
   ArrowRightLeft,
-  Plus,
   Trash2,
-  Pencil,
   Check,
   X,
-  Volume2,
-  VolumeX,
-  Headphones,
   Users,
   Copy,
-  Layers,
   Columns2,
   Maximize2,
   PictureInPicture2,
-  Type,
   Play,
   Pause,
   AlertCircle,
   Tv,
-  Sliders,
   Sparkles,
 } from 'lucide-react';
-
-const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg']);
-const VIDEO_EXTENSIONS = new Set(['.mp4', '.webm', '.mov', '.mkv', '.avi', '.m4v', '.ogv']);
-
-const ACCENT_COLORS = ['#6366f1', '#ec4899', '#10b981', '#f59e0b', '#0ea5e9', '#ef4444'];
 
 function formatElapsed(startedAt: number | null, nowMs: number): string {
   if (!startedAt) return '00:00:00';
@@ -61,62 +52,38 @@ function formatElapsed(startedAt: number | null, nowMs: number): string {
 export default function SwitcherDeck() {
   const { t } = useI18n();
 
-  const {
-    scenes,
-    programSceneId,
-    previewSceneId,
-    studioMode,
-    transitionType,
-    transitionDurationMs,
-    resolution,
-    lowerThird,
-    sources,
-    phoneCameras,
-    audioChannels,
-    masterVolume,
-    masterMuted,
-    masterVu,
-    localMonitor,
-    duckingActive,
-    isLive,
-    isStarting,
-    receiverCount,
-    startedAt,
-    error,
+  const scenes = useSwitcherStore((s) => s.scenes);
+  const programSceneId = useSwitcherStore((s) => s.programSceneId);
+  const previewSceneId = useSwitcherStore((s) => s.previewSceneId);
+  const studioMode = useSwitcherStore((s) => s.studioMode);
+  const transitionType = useSwitcherStore((s) => s.transitionType);
+  const transitionDurationMs = useSwitcherStore((s) => s.transitionDurationMs);
+  const resolution = useSwitcherStore((s) => s.resolution);
+  const sources = useSwitcherStore((s) => s.sources);
+  const phoneCameras = useSwitcherStore((s) => s.phoneCameras);
+  const isLive = useSwitcherStore((s) => s.isLive);
+  const isStarting = useSwitcherStore((s) => s.isStarting);
+  const receiverCount = useSwitcherStore((s) => s.receiverCount);
+  const startedAt = useSwitcherStore((s) => s.startedAt);
+  const error = useSwitcherStore((s) => s.error);
 
-    selectPreviewScene,
-    selectProgramScene,
-    createScene,
-    renameScene,
-    deleteScene,
-    updateScene,
-    setStudioMode,
-    setTransitionType,
-    setTransitionDuration,
-    executeTransition,
-    setResolution,
-    updateLowerThird,
-    addScreenSource,
-    addCameraSource,
-    addMicSource,
-    addMediaSource,
-    toggleMediaPlayback,
-    removeSource,
-    setChannelVolume,
-    toggleChannelMute,
-    toggleChannelDuck,
-    setMasterVolume,
-    toggleMasterMute,
-    toggleLocalMonitor,
-    toggleDucking,
-    ensurePhoneCamReady,
-    goLive,
-    stopLive,
-    refreshStatus,
-    clearError,
-  } = useSwitcherStore();
-
-  const { files, loadFiles } = useFileStore();
+  const updateScene = useSwitcherStore((s) => s.updateScene);
+  const setStudioMode = useSwitcherStore((s) => s.setStudioMode);
+  const setTransitionType = useSwitcherStore((s) => s.setTransitionType);
+  const setTransitionDuration = useSwitcherStore((s) => s.setTransitionDuration);
+  const executeTransition = useSwitcherStore((s) => s.executeTransition);
+  const setResolution = useSwitcherStore((s) => s.setResolution);
+  const addScreenSource = useSwitcherStore((s) => s.addScreenSource);
+  const addCameraSource = useSwitcherStore((s) => s.addCameraSource);
+  const addMicSource = useSwitcherStore((s) => s.addMicSource);
+  const addMediaSource = useSwitcherStore((s) => s.addMediaSource);
+  const toggleMediaPlayback = useSwitcherStore((s) => s.toggleMediaPlayback);
+  const removeSource = useSwitcherStore((s) => s.removeSource);
+  const ensurePhoneCamReady = useSwitcherStore((s) => s.ensurePhoneCamReady);
+  const goLive = useSwitcherStore((s) => s.goLive);
+  const stopLive = useSwitcherStore((s) => s.stopLive);
+  const refreshStatus = useSwitcherStore((s) => s.refreshStatus);
+  const clearError = useSwitcherStore((s) => s.clearError);
 
   const programCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -126,10 +93,6 @@ export default function SwitcherDeck() {
   const [copiedUrl, setCopiedUrl] = useState<string | null>(null);
   const [showMediaModal, setShowMediaModal] = useState(false);
   const [showPhoneCamModal, setShowPhoneCamModal] = useState(false);
-  const [newSceneName, setNewSceneName] = useState('');
-  const [showNewSceneInput, setShowNewSceneInput] = useState(false);
-  const [editingSceneId, setEditingSceneId] = useState<string | null>(null);
-  const [editingSceneName, setEditingSceneName] = useState('');
 
   // Bind display canvases & start compositor
   useEffect(() => {
@@ -161,62 +124,17 @@ export default function SwitcherDeck() {
 
   const videoSources = sources.filter((s) => s.hasVideo);
 
-  const visualMediaFiles = files.filter((f) => {
-    const ext = (f.extension || '').toLowerCase();
-    return f.isVideo || f.isImage || VIDEO_EXTENSIONS.has(ext) || IMAGE_EXTENSIONS.has(ext);
-  });
-
   const handleCopyUrl = async (path: string) => {
     const fullUrl = `${window.location.origin}${path}`;
-    try {
-      await navigator.clipboard.writeText(fullUrl);
-      setCopiedUrl(path);
-      setTimeout(() => setCopiedUrl((prev) => (prev === path ? null : prev)), 2000);
-    } catch {
-      // fallback
-      const input = document.createElement('input');
-      input.value = fullUrl;
-      document.body.appendChild(input);
-      input.select();
-      document.execCommand('copy');
-      document.body.removeChild(input);
+    const ok = await copyToClipboard(fullUrl);
+    if (ok) {
       setCopiedUrl(path);
       setTimeout(() => setCopiedUrl((prev) => (prev === path ? null : prev)), 2000);
     }
-  };
-
-  const handleCreateScene = () => {
-    if (!newSceneName.trim()) return;
-    createScene(newSceneName);
-    setNewSceneName('');
-    setShowNewSceneInput(false);
-  };
-
-  const handleCommitRename = () => {
-    if (editingSceneId && editingSceneName.trim()) {
-      renameScene(editingSceneId, editingSceneName);
-    }
-    setEditingSceneId(null);
-    setEditingSceneName('');
   };
 
   const openMediaPicker = () => {
-    loadFiles();
     setShowMediaModal(true);
-  };
-
-  const handleSelectMediaFile = async (
-    filePath: string,
-    name: string,
-    ext: string,
-    isVideoFlag: boolean,
-    isImageFlag?: boolean
-  ) => {
-    const lowerExt = (ext || '').toLowerCase();
-    const isImg = Boolean(isImageFlag) || IMAGE_EXTENSIONS.has(lowerExt);
-    const isVid = !isImg && (isVideoFlag || VIDEO_EXTENSIONS.has(lowerExt));
-    await addMediaSource(filePath, name, isVid);
-    setShowMediaModal(false);
   };
 
   const handleLocalImageSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -478,119 +396,7 @@ export default function SwitcherDeck() {
       {/* Bottom 4-Panel Broadcast Dock */}
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3 flex-1 min-h-[260px]">
         {/* Panel 1: Scenes */}
-        <div className="bg-dark-800/80 border border-dark-600/70 rounded-2xl p-3 flex flex-col gap-2.5">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-gray-200 flex items-center gap-1.5">
-              <Layers className="w-3.5 h-3.5 text-accent-light" />
-              {t('switcher_scenes')}
-            </span>
-            <button
-              onClick={() => setShowNewSceneInput((v) => !v)}
-              className="p-1 rounded-lg bg-dark-700 hover:bg-dark-600 text-gray-200 transition"
-              title={t('switcher_add_scene')}
-            >
-              <Plus className="w-3.5 h-3.5" />
-            </button>
-          </div>
-
-          {showNewSceneInput && (
-            <div className="flex items-center gap-1.5">
-              <input
-                type="text"
-                value={newSceneName}
-                onChange={(e) => setNewSceneName(e.target.value)}
-                onKeyDown={(e) => e.key === 'Enter' && handleCreateScene()}
-                placeholder={t('switcher_scene_name_placeholder')}
-                className="flex-1 bg-dark-900 border border-dark-500 rounded-lg px-2 py-1 text-xs text-white focus:outline-none focus:border-accent"
-                autoFocus
-              />
-              <button
-                onClick={handleCreateScene}
-                className="p-1.5 rounded-lg bg-accent text-white hover:bg-accent-light"
-              >
-                <Check className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          )}
-
-          <div className="flex flex-col gap-1.5 overflow-y-auto flex-1 pr-0.5">
-            {scenes.map((scene) => {
-              const isProg = scene.id === programSceneId;
-              const isPrev = studioMode && scene.id === previewSceneId;
-
-              return (
-                <div
-                  key={scene.id}
-                  onClick={() => selectPreviewScene(scene.id)}
-                  onDoubleClick={() => selectProgramScene(scene.id)}
-                  className={`group rounded-xl px-2.5 py-2 border cursor-pointer transition flex items-center justify-between gap-2 ${
-                    isProg
-                      ? 'bg-rose-500/15 border-rose-500/50 text-white'
-                      : isPrev
-                      ? 'bg-emerald-500/15 border-emerald-500/50 text-white'
-                      : 'bg-dark-900/60 border-dark-600/60 text-gray-300 hover:bg-dark-700/60'
-                  }`}
-                >
-                  {editingSceneId === scene.id ? (
-                    <div className="flex items-center gap-1 flex-1" onClick={(e) => e.stopPropagation()}>
-                      <input
-                        type="text"
-                        value={editingSceneName}
-                        onChange={(e) => setEditingSceneName(e.target.value)}
-                        onKeyDown={(e) => e.key === 'Enter' && handleCommitRename()}
-                        className="flex-1 bg-dark-950 border border-accent rounded px-1.5 py-0.5 text-xs text-white focus:outline-none"
-                        autoFocus
-                      />
-                      <button onClick={handleCommitRename} className="text-emerald-400">
-                        <Check className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  ) : (
-                    <>
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span className="text-xs font-semibold truncate">{scene.name}</span>
-                        {isProg && (
-                          <span className="text-[9px] font-mono font-bold px-1.5 py-0.5 rounded bg-rose-500 text-white shrink-0">
-                            PGM
-                          </span>
-                        )}
-                        {isPrev && (
-                          <span className="text-[9px] font-mono font-bold px-1.5 py-0.5 rounded bg-emerald-500 text-dark-950 shrink-0">
-                            PRV
-                          </span>
-                        )}
-                      </div>
-                      <div
-                        className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition shrink-0"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <button
-                          onClick={() => {
-                            setEditingSceneId(scene.id);
-                            setEditingSceneName(scene.name);
-                          }}
-                          className="p-1 rounded hover:bg-dark-600 text-muted hover:text-white"
-                          title="Rename"
-                        >
-                          <Pencil className="w-3 h-3" />
-                        </button>
-                        {scenes.length > 1 && (
-                          <button
-                            onClick={() => deleteScene(scene.id)}
-                            className="p-1 rounded hover:bg-rose-500/20 text-muted hover:text-rose-400"
-                            title="Delete"
-                          >
-                            <Trash2 className="w-3 h-3" />
-                          </button>
-                        )}
-                      </div>
-                    </>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        </div>
+        <SwitcherScenesPanel />
 
         {/* Panel 2: Sources & Scene Layout */}
         <div className="bg-dark-800/80 border border-dark-600/70 rounded-2xl p-3 flex flex-col gap-2.5">
@@ -810,296 +616,15 @@ export default function SwitcherDeck() {
         </div>
 
         {/* Panel 3: Lower-Third Overlay */}
-        <div className="bg-dark-800/80 border border-dark-600/70 rounded-2xl p-3 flex flex-col gap-2.5">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-gray-200 flex items-center gap-1.5">
-              <Type className="w-3.5 h-3.5 text-accent-light" />
-              {t('switcher_lower_third')}
-            </span>
-            <button
-              onClick={() => updateLowerThird({ enabled: !lowerThird.enabled })}
-              className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase transition ${
-                lowerThird.enabled
-                  ? 'bg-emerald-500 text-dark-950'
-                  : 'bg-dark-700 text-muted hover:text-gray-200'
-              }`}
-            >
-              {lowerThird.enabled ? 'ON' : 'OFF'}
-            </button>
-          </div>
-
-          <div className="flex flex-col gap-2">
-            <div>
-              <label className="text-[10px] text-muted uppercase font-semibold block mb-1">
-                {t('switcher_lt_title')}
-              </label>
-              <input
-                type="text"
-                value={lowerThird.title}
-                onChange={(e) => updateLowerThird({ title: e.target.value })}
-                placeholder="Announcement Title"
-                className="w-full bg-dark-900 border border-dark-600 rounded-xl px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-accent"
-              />
-            </div>
-
-            <div>
-              <label className="text-[10px] text-muted uppercase font-semibold block mb-1">
-                {t('switcher_lt_subtitle')}
-              </label>
-              <input
-                type="text"
-                value={lowerThird.subtitle}
-                onChange={(e) => updateLowerThird({ subtitle: e.target.value })}
-                placeholder="Speaker name or details"
-                className="w-full bg-dark-900 border border-dark-600 rounded-xl px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-accent"
-              />
-            </div>
-
-            <div className="flex items-center justify-between pt-1">
-              <span className="text-[10px] text-muted uppercase font-semibold">Accent</span>
-              <div className="flex items-center gap-1.5">
-                {ACCENT_COLORS.map((color) => (
-                  <button
-                    key={color}
-                    onClick={() => updateLowerThird({ accentColor: color })}
-                    className={`w-5 h-5 rounded-full border-2 transition ${
-                      lowerThird.accentColor === color ? 'border-white scale-110' : 'border-transparent'
-                    }`}
-                    style={{ backgroundColor: color }}
-                  />
-                ))}
-              </div>
-            </div>
-
-            {activeEditScene && (
-              <label className="flex items-center justify-between bg-dark-900/60 border border-dark-600/60 rounded-xl px-2.5 py-2 mt-1 cursor-pointer">
-                <span className="text-[11px] text-gray-300">
-                  {t('switcher_lt_scene_toggle')} ({activeEditScene.name})
-                </span>
-                <input
-                  type="checkbox"
-                  checked={activeEditScene.showLowerThird}
-                  onChange={(e) =>
-                    updateScene(activeEditScene.id, { showLowerThird: e.target.checked })
-                  }
-                  className="accent-indigo-500 w-3.5 h-3.5"
-                />
-              </label>
-            )}
-          </div>
-        </div>
+        <SwitcherLowerThirdPanel />
 
         {/* Panel 4: Live Audio Mixer */}
-        <div className="bg-dark-800/80 border border-dark-600/70 rounded-2xl p-3 flex flex-col gap-2.5">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-gray-200 flex items-center gap-1.5">
-              <Sliders className="w-3.5 h-3.5 text-accent-light" />
-              {t('switcher_audio_mixer')}
-            </span>
-            <div className="flex items-center gap-1">
-              <button
-                onClick={toggleDucking}
-                className={`px-2 py-0.5 rounded-lg text-[10px] font-bold transition ${
-                  duckingActive
-                    ? 'bg-amber-500 text-dark-950'
-                    : 'bg-dark-700 text-muted hover:text-gray-200'
-                }`}
-                title="Duck non-mic audio channels to 25%"
-              >
-                DUCK
-              </button>
-              <button
-                onClick={toggleLocalMonitor}
-                className={`p-1 rounded-lg transition ${
-                  localMonitor
-                    ? 'bg-accent/25 text-accent-light'
-                    : 'bg-dark-700 text-muted hover:text-gray-200'
-                }`}
-                title={t('switcher_local_monitor')}
-              >
-                <Headphones className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          </div>
-
-          {/* Master Bus */}
-          <div className="bg-dark-900/80 border border-dark-600/80 rounded-xl p-2 flex flex-col gap-1.5">
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] font-bold text-white uppercase tracking-wide">
-                {t('switcher_master_out')}
-              </span>
-              <div className="flex items-center gap-1.5">
-                <span className="text-[10px] font-mono text-muted">
-                  {Math.round(masterVolume * 100)}%
-                </span>
-                <button
-                  onClick={toggleMasterMute}
-                  className={`p-1 rounded-lg transition ${
-                    masterMuted
-                      ? 'bg-rose-500/20 text-rose-400'
-                      : 'bg-dark-700 text-emerald-400 hover:bg-dark-600'
-                  }`}
-                >
-                  {masterMuted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
-                </button>
-              </div>
-            </div>
-            {/* Master VU Bar */}
-            <div className="w-full h-2 bg-dark-950 rounded-full overflow-hidden">
-              <div
-                className="h-full bg-gradient-to-r from-emerald-500 via-yellow-400 to-rose-500 transition-all duration-75"
-                style={{ width: `${Math.round(masterVu * 100)}%` }}
-              />
-            </div>
-            <input
-              type="range"
-              min={0}
-              max={1.5}
-              step={0.05}
-              value={masterVolume}
-              onChange={(e) => setMasterVolume(Number(e.target.value))}
-              className="w-full accent-indigo-500 h-1.5 cursor-pointer"
-            />
-          </div>
-
-          {/* Per-Channel Strips */}
-          <div className="flex flex-col gap-1.5 overflow-y-auto flex-1 pr-0.5">
-            {audioChannels.length === 0 ? (
-              <div className="text-[11px] text-muted text-center py-4 bg-dark-900/40 rounded-xl border border-dashed border-dark-600">
-                {t('switcher_no_audio_channels')}
-              </div>
-            ) : (
-              audioChannels.map((ch) => (
-                <div
-                  key={ch.sourceId}
-                  className="bg-dark-900/60 border border-dark-600/60 rounded-xl p-2 flex flex-col gap-1"
-                >
-                  <div className="flex items-center justify-between gap-1.5">
-                    <span className="text-[11px] font-medium text-gray-200 truncate">
-                      {ch.name}
-                    </span>
-                    <div className="flex items-center gap-1 shrink-0">
-                      <span className="text-[10px] font-mono text-muted">
-                        {Math.round(ch.volume * 100)}%
-                      </span>
-                      <button
-                        onClick={() => toggleChannelDuck(ch.sourceId)}
-                        className={`px-1.5 py-0.5 rounded text-[9px] font-bold transition ${
-                          ch.ducked ? 'bg-amber-500/30 text-amber-300' : 'bg-dark-700 text-muted hover:text-gray-200'
-                        }`}
-                        title="Duck channel"
-                      >
-                        -12dB
-                      </button>
-                      <button
-                        onClick={() => toggleChannelMute(ch.sourceId)}
-                        className={`p-1 rounded transition ${
-                          ch.muted ? 'bg-rose-500/20 text-rose-400' : 'bg-dark-700 text-gray-300 hover:text-white'
-                        }`}
-                      >
-                        {ch.muted ? <VolumeX className="w-3 h-3" /> : <Volume2 className="w-3 h-3" />}
-                      </button>
-                    </div>
-                  </div>
-                  <div className="w-full h-1.5 bg-dark-950 rounded-full overflow-hidden">
-                    <div
-                      className="h-full bg-gradient-to-r from-emerald-500 via-yellow-400 to-rose-500 transition-all duration-75"
-                      style={{ width: `${Math.round(ch.vu * 100)}%` }}
-                    />
-                  </div>
-                  <input
-                    type="range"
-                    min={0}
-                    max={1.5}
-                    step={0.05}
-                    value={ch.volume}
-                    onChange={(e) => setChannelVolume(ch.sourceId, Number(e.target.value))}
-                    className="w-full accent-indigo-500 h-1 cursor-pointer"
-                  />
-                </div>
-              ))
-            )}
-          </div>
-        </div>
+        <SwitcherAudioMixer />
       </div>
 
       {/* Uploaded Media / Image Picker Modal */}
       {showMediaModal && (
-        <div
-          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
-          onClick={() => setShowMediaModal(false)}
-        >
-          <div
-            className="bg-dark-800 border border-dark-500 rounded-2xl w-full max-w-lg max-h-[75vh] flex flex-col overflow-hidden shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="px-4 py-3 border-b border-dark-600 flex items-center justify-between">
-              <h3 className="text-sm font-bold text-white flex items-center gap-2">
-                <Film className="w-4 h-4 text-accent-light" />
-                {t('switcher_select_media')}
-              </h3>
-              <button
-                onClick={() => setShowMediaModal(false)}
-                className="p-1 rounded-lg hover:bg-dark-700 text-muted hover:text-white"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="p-3 overflow-y-auto flex-1 flex flex-col gap-1.5">
-              {visualMediaFiles.length === 0 ? (
-                <div className="text-center py-8 text-xs text-muted">
-                  {t('switcher_no_media_files')}
-                </div>
-              ) : (
-                visualMediaFiles.map((file) => {
-                  const lowerExt = (file.extension || '').toLowerCase();
-                  const isImg = Boolean(file.isImage) || IMAGE_EXTENSIONS.has(lowerExt);
-                  const isVid = !isImg && (file.isVideo || VIDEO_EXTENSIONS.has(lowerExt));
-                  return (
-                    <button
-                      key={file.path}
-                      onClick={() =>
-                        handleSelectMediaFile(file.path, file.name, file.extension, file.isVideo, file.isImage)
-                      }
-                      className="w-full text-left px-3 py-2.5 rounded-xl bg-dark-900/70 hover:bg-dark-700 border border-dark-600/60 flex items-center justify-between gap-2 transition"
-                    >
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        {isVid ? (
-                          <Film className="w-4 h-4 text-sky-400 shrink-0" />
-                        ) : (
-                          <ImageIcon className="w-4 h-4 text-pink-400 shrink-0" />
-                        )}
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5 min-w-0">
-                            <span className="text-xs font-semibold text-gray-100 truncate">
-                              {file.name}
-                            </span>
-                            <span
-                              className={`text-[9px] font-mono font-bold uppercase px-1.5 py-0.5 rounded shrink-0 ${
-                                isVid
-                                  ? 'bg-sky-500/20 text-sky-300 border border-sky-500/30'
-                                  : 'bg-pink-500/20 text-pink-300 border border-pink-500/30'
-                              }`}
-                            >
-                              {isVid ? t('badge_video') : t('badge_image')}
-                            </span>
-                          </div>
-                          <div className="text-[10px] text-muted font-mono">
-                            {file.sizeFormatted} • {file.extension}
-                          </div>
-                        </div>
-                      </div>
-                      <span className="text-[10px] font-bold px-2 py-1 rounded-lg bg-accent/20 text-accent-light shrink-0">
-                        {t('btn_add')}
-                      </span>
-                    </button>
-                  );
-                })
-              )}
-            </div>
-          </div>
-        </div>
+        <SwitcherMediaPickerModal onClose={() => setShowMediaModal(false)} />
       )}
       {/* Phone Camera Wireless Pairing Modal */}
       <PhoneCamModal
